@@ -6,16 +6,17 @@
 
 - **Целостность** — не изменился ли файл с момента последней проверки (SHA-256 + HMAC-подписанный эталон)
 - **Формат** — валиден ли заголовок (GGUF, safetensors) + метаданные модели
-- **Безопасность** — нет ли опасного pickle-кода (для `.pt`/`.pth`/`.bin`)
+- **Безопасность** — статический анализ pickle-кода в `.pt`/`.pth`/`.bin`/`.ckpt`/`.pkl`/`.joblib`/`.dill` и контейнерах (ZIP/TAR/GZIP/NPY)
 
 ## Возможности
 
 - SHA-256 хеширование с эталоном, подписанным HMAC
 - Проверка заголовков GGUF (architecture, context_length, quantization, license) и safetensors
 - **Magic bytes detection** (`MagicCheck`) — быстрая классификация формата (GGUF, HDF5, TFLite, GGML, ZIP, pickle) до `hash`
-- Статический анализ pickle без выполнения (blocklist опасных модулей, REDUCE, STACK_GLOBAL, BUILD-after-REDUCE)
-- **Расширенный blocklist** (`pty`, `distutils`, `marshal`, `torch.utils.bottleneck.__main__`, `__builtin__`)
-- **GLOBAL/STACK_GLOBAL** — проверка полного `module.attr` + префиксов (CVE-2025-71366)
+- **Статический анализ pickle** без выполнения: эмулятор стека (OpcodeEmulator), резолв STACK_GLOBAL/INST/OBJ через memo (CVE-2025-71325)
+- Контейнеры: ZIP/TAR/GZIP/NPY, рекурсия, бюджет распаковки (защита от Zip Bomb)
+- RuleEngine: hard/soft blocklist + контекстные правила (reduce_chain, many_reduces, dynamic_global, multi_stream_global)
+- **Политики**: strict / balanced (дефолт) / permissive
 - Карантин подозрительных файлов с метаданными
 - **Прогресс-бар с ETA**, общим прогрессом по всем файлам, скоростью текущей проверки
 - **Per-check строки** (`✓ hash pass 125 ms`) + **per-file duration**
@@ -230,9 +231,56 @@ auditllm shell
 
 ### `pickle` — безопасность pickle
 
-Для `.pkl`/`.pt`/`.pth`/`.bin`/`.ckpt`/`.joblib`/`.dill` — статический анализ через `pickletools.genops`.  
-Ищет: опасные модули (`os`, `subprocess`, `builtins`, `pty`, `distutils`, `marshal`, `torch.utils.bottleneck.__main__`, ...), REDUCE (callable), STACK_GLOBAL (динамический импорт), **BUILD после REDUCE** (bypass).  
+Статический анализ pickle-потоков **без выполнения**. Поддерживает:
+- **«Сырой» pickle:** `.pkl`, `.pickle`, `.joblib`, `.dill`
+- **PyTorch-чекпоинты:** `.pt`, `.pth`, `.bin`, `.ckpt` (ZIP-контейнеры)
+- **Контейнеры:** `.zip`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.7z`, `.npy`, `.npz`
+  - классификация по **magic bytes**, не по расширению
+  - рекурсивный обход (глубина 3, `context["pickle_max_depth"]`)
+  - бюджет распаковки 200 MB (`context["pickle_unpack_budget_mb"]`) — защита от Zip Bomb
+
+**Архитектура:**
+
+| Компонент | Роль |
+|---|---|
+| `ContainerWalker` | обход ZIP/TAR/GZIP/NPY, рекурсия, бюджет |
+| `OpcodeEmulator` | эмуляция стека + memo, резолв `STACK_GLOBAL`/`INST`/`OBJ`, multi-stream, протоколы 0–5 |
+| `RuleEngine` | `HARD_BLOCK` (32 точных `module.attr`) / `SOFT_MODULES_MAJOR` (42) / `SOFT_MODULES_MINOR` (3) + контекстные правила |
+| `VerdictAggregator` | сборка `CheckResult` с учётом политики |
+
+**Контекстные правила:**
+- `reduce_chain` — `REDUCE` на hard-blocked global → `critical`
+- `reduce_chain_soft` — `REDUCE` на soft global → `major`
+- `many_reduces` — `>2 REDUCE` в потоке → `major`
+- `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке → `critical` (balanced/strict), `minor` (permissive)
+- `multi_stream_global` — `STACK_GLOBAL` во втором потоке → `critical`
+
+**Политики** (`context["pickle_policy"]`, дефолт `balanced`):
+
+| Severity | `strict` | `balanced` | `permissive` |
+|---|---|---|---|
+| `critical` | `fail` | `fail` | `fail` |
+| `major` | `fail` | `warn` | `warn` |
+| `minor` | `fail` | `warn` | `warn` |
+| (нет) | `warn` | `warn` | `warn` |
+
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
+
+**Как читать `details`:**
+- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`
+- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream`
+- `policy` — активная политика
+- `findings_count` — общее число findings
+- `inner_files` — первые 10 имён внутри контейнера
+- `container_truncated` — бюджет/лимит исчерпан
+- `reduce_count`, `stream_count`, `disassembly` (лимит 1000 опкодов)
+
+**Пример:**
+```bash
+auditllm inspect model.pth --json
+# → pickle.status = "warn", warnings = [soft_major (torch.*), many_reduces (250)]
+# → dangerous = [] (легитимная модель)
+```
 
 ## Коды возврата
 
@@ -274,13 +322,26 @@ audit_llm/
     ├── scanner.py          # find_model_files (min_size, ext, patterns)
     ├── utils.py            # format_size
     └── checks/
-        ├── base.py         # Check, CheckResult (SUPPORTED, depends_on)
-        ├── hash_check.py   # HashCheck
-        ├── magic_check.py  # MagicCheck (GGUF, HDF5, TFLite, GGML, ZIP)
+        ├── base.py # Check, CheckResult (SUPPORTED, depends_on)
+        ├── hash_check.py # HashCheck
+        ├── magic_check.py # MagicCheck (GGUF, HDF5, TFLite, GGML, ZIP)
         ├── header_check.py # HeaderCheck (GGUF + safetensors)
-        ├── pickle_check.py # PickleCheck
-        └── __init__.py     # REGISTRY, get_checks, register_check
+        ├── pickle_check.py # PickleCheck (оркестратор)
+        ├── pickle_scan/ # внутренние модули pickle-сканера
+        │ ├── container_walker.py # обход ZIP/TAR/GZIP/NPY
+        │ ├── opcode_emulator.py # эмулятор стека pickle
+        │ ├── rules.py # RuleEngine (hard/soft + контекст)
+        │ ├── verdict.py # VerdictAggregator (политики)
+        │ └── __init__.py
+        └── __init__.py # REGISTRY, get_checks, register_check
 ```
+
+````markdown
+## Тесты
+
+```bash
+pytest tests/ -v
+````
 
 ## Как добавить новую проверку
 
