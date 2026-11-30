@@ -538,6 +538,12 @@ def inspect(
              "Пример: --search 'llama'",
         rich_help_panel="Inspect Behavior",
     ),
+    findings: bool = typer.Option(
+        False, "--findings",
+        help="Показать только структурированный список findings pickle-чека "
+             "(critical/major/minor). Взаимоисключающе с --json.",
+        rich_help_panel="Inspect Behavior",
+    ),
     as_json: bool = typer.Option(
         False, "--json",
         help="Вывод в JSON (для CI/CD)",
@@ -582,6 +588,9 @@ def inspect(
     if not paths and not all_files:
         typer.echo("🚨 Укажи файлы или --all", err=True)
         raise typer.Exit(1)
+    if findings and as_json:
+        typer.echo("🚨 --findings и --json взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
 
     config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
     raise typer.Exit(cmd_inspect(
@@ -591,6 +600,7 @@ def inspect(
         check_names=show,
         as_json=as_json,
         search=search,
+        findings=findings,
     ))
 
 

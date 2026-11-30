@@ -879,6 +879,7 @@ def cmd_inspect(
         check_names: list[str] | None = None,
         as_json: bool = False,
         search: str | None = None,
+        findings: bool = False,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
     if all_files:
@@ -958,6 +959,10 @@ def cmd_inspect(
 
             results.append(file_res)
 
+    # findings — только структурированный список (без magic/header/disassembly)
+    if findings:
+        _print_findings_table(results)
+        return 0
     # F2: ручной анализ (поиск по metadata/opcodes)
     if search:
         print(f"\n🔍 Поиск: {search!r}\n")
@@ -1387,6 +1392,79 @@ def _print_inspect_table(results: list):
             if check_res.details:
                 _print_details(check_res.details)
             print()
+
+
+def _print_findings_table(results: list) -> None:
+    """Печатает только findings pickle-чека: critical / major / minor."""
+    any_findings = False
+
+    for file_res in results:
+        pickle_res = file_res.get("checks", {}).get("pickle")
+        if pickle_res is None:
+            continue
+
+        details = pickle_res.details or {}
+        dangerous = details.get("dangerous", [])
+        warnings = details.get("warnings", [])
+
+        if pickle_res.status == "skip":
+            continue
+
+        if not dangerous and not warnings:
+            continue
+
+        any_findings = True
+
+        print(f"📄 {file_res['name']} ({file_res['size_human']})")
+        print(f"   {file_res['path']}")
+        print(f"   pickle: [{_status_short(pickle_res.status)}] "
+              f"policy={details.get('policy', '?')} "
+              f"findings={details.get('findings_count', 0)}")
+        print()
+
+        by_sev: dict[str, list[dict]] = {"critical": [], "major": [], "minor": []}
+        for d in dangerous:
+            by_sev["critical"].append(d)
+        for w in warnings:
+            sev = w.get("severity", "minor")
+            if sev in by_sev:
+                by_sev[sev].append(w)
+            else:
+                by_sev["minor"].append(w)
+
+        markers = {"critical": "🚨", "major": "⚠️ ", "minor": "○ "}
+        labels = {"critical": "critical", "major": "major", "minor": "minor"}
+
+        for sev in ("critical", "major", "minor"):
+            items = by_sev[sev]
+            if not items:
+                continue
+            print(f"  {markers[sev]} {labels[sev]} ({len(items)}):")
+            for item in items:
+                code = item.get("category") or item.get("type", "?")
+                module = item.get("module") or ""
+                msg = item.get("message", "")
+                pos = item.get("pos", -1)
+                inner = item.get("inner_file")
+
+                parts = []
+                if module:
+                    parts.append(module)
+                parts.append(f"[{code}]")
+                if pos >= 0:
+                    parts.append(f"pos {pos}")
+                if inner:
+                    parts.append(f"in {inner}")
+
+                line = " ".join(parts)
+                if msg and msg != module:
+                    line += f" — {msg}"
+                print(f"      - {line}")
+            print()
+
+    if not any_findings:
+        print("✅ Findings не обнаружены (pickle: чистые потоки или skip)")
+        print()
 
 
 def _print_details(details: dict):
