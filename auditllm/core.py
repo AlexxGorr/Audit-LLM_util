@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from datetime import datetime
 import sys
+from typing import Callable
 import shutil
 
 from auditllm.spinner import Spinner
@@ -211,6 +212,7 @@ def cmd_init(
 
     logger.info("init_started")
     checks = get_all_checks()  # ← все проверки (hash, header, pickle)
+    cancel_check = (lambda: progress.is_cancelled) if progress else None
     results = run_checks(
         config.models_dir, checks, logger,
         etalon=None,
@@ -219,6 +221,7 @@ def cmd_init(
         min_size=config.min_size,
         include_ext=config.include_ext,
         exclude_ext=config.exclude_ext,
+        cancel_check=cancel_check,
     )
     for path, checks_res in results.items():
         hash_res = checks_res.get("hash")
@@ -312,6 +315,7 @@ def cmd_audit(
             f"(пропущено {len(all_files) - len(files_to_scan)})"
         )
 
+    cancel_check = (lambda: progress.is_cancelled) if progress else None
     results = run_checks(
         config.models_dir, checks, logger,
         etalon=old_hashes,
@@ -321,6 +325,7 @@ def cmd_audit(
         min_size=config.min_size,
         include_ext=config.include_ext,
         exclude_ext=config.exclude_ext,
+        cancel_check=cancel_check,
     )
 
     new_state = build_state(results, config.models_dir)
@@ -503,8 +508,16 @@ def cmd_audit_file(
         progress.start([(file_path.name, file_path.stat().st_size)])
         progress.start_file(0)
 
+    cancel_check = (lambda: progress.is_cancelled) if progress else None
     results = {}
     for check in checks:
+        if cancel_check and cancel_check():
+            logger.info("scan_cancelled", extra={"extra_data": {
+                "at_file": str(file_path),
+                "at_check": check.name,
+            }})
+            break
+
         if progress and check.name == "hash":
             progress.start_check(check.name)
 
@@ -515,7 +528,8 @@ def cmd_audit_file(
             )
         else:
             try:
-                res = check.run(file_path, context=context, progress=progress)
+                res = check.run(file_path, context=context, progress=progress,
+                                cancel_check=cancel_check)
             except Exception as e:
                 res = CheckResult(status="fail", message=f"Check crashed: {e}")
 
@@ -1765,6 +1779,7 @@ def run_checks(
     min_size: int = 1 * 1024 * 1024,
     include_ext: set[str] | None = None,
     exclude_ext: set[str] | None = None,
+    cancel_check: "Callable[[], bool] | None" = None,
 ) -> dict:
     """Запускает проверки для всех файлов. Возвращает {path: {check_name: CheckResult}}."""
     if not models_dir.is_dir():
@@ -1789,6 +1804,14 @@ def run_checks(
         progress.start([(f.name, f.stat().st_size) for f in files])
     result = {}
     for i, file in enumerate(files):
+        if cancel_check and cancel_check():
+            logger.info('scan_cancelled', extra={'extra_data': {
+                'at_file': str(file),
+                'processed': len(result),
+                'total': len(files),
+            }})
+            break
+
         relative = file.relative_to(models_dir)
         file_results = {}
 
@@ -1796,6 +1819,13 @@ def run_checks(
             progress.start_file(i)
 
         for check in checks:
+            if cancel_check and cancel_check():
+                logger.info('scan_cancelled', extra={'extra_data': {
+                    'at_file': str(file),
+                    'at_check': check.name,
+                }})
+                break
+
             if progress:
                 progress.start_check(check.name)
 
@@ -1807,7 +1837,8 @@ def run_checks(
             else:
                 context = etalon.get(str(relative)) if etalon else None
                 try:
-                    res = check.run(file, context=context, progress=progress)
+                    res = check.run(file, context=context, progress=progress,
+                                    cancel_check=cancel_check)
                 except Exception as e:
                     res = CheckResult(status='fail', message=f'Check crashed: {e}')
 

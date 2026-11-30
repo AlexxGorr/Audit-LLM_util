@@ -52,7 +52,7 @@ def find_model_files(
 
     # b3: резолвим без is_dir() — карантин может ещё не существовать
     exclude_resolved: set[Path] = set()
-    for d in exclude_dirs:
+    for d in (exclude_dirs or []):
         try:
             exclude_resolved.add(d.resolve())
         except OSError:
