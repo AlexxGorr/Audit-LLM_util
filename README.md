@@ -146,6 +146,9 @@ auditllm inspect model.gguf --show hash  # + hash (медленно)
 auditllm inspect --all                    # все файлы в папке
 auditllm inspect model.gguf --search "llama"     # поиск по metadata/opcodes
 auditllm inspect model.gguf --json
+auditllm inspect model.pth --findings                      # структурированный список findings
+auditllm inspect model.pth --findings --pickle-policy permissive  # разбор без блокировки
+auditllm inspect model.pth --pickle-policy strict           # строгий режим
 ```
 
 **Ручной анализ:** `--search PATTERN` — поиск по `header.metadata` и `pickle.disassembly`.  
@@ -263,6 +266,8 @@ auditllm shell
 | `major` | `fail` | `warn` | `warn` |
 | `minor` | `fail` | `warn` | `warn` |
 | (нет) | `warn` | `warn` | `warn` |
+
+**CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 

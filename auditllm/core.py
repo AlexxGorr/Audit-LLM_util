@@ -880,6 +880,7 @@ def cmd_inspect(
         as_json: bool = False,
         search: str | None = None,
         findings: bool = False,
+        pickle_policy: str | None = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
     if all_files:
@@ -925,6 +926,10 @@ def cmd_inspect(
         logger.error("invalid_check", extra={"extra_data": {"error": str(e)}})
         return 1
 
+    check_context: dict | None = None
+    if pickle_policy is not None:
+        check_context = {"pickle_policy": pickle_policy}
+
     results = []
     use_spinner = not as_json
 
@@ -952,7 +957,7 @@ def cmd_inspect(
 
                 spinner.update(f"{file_path.name} — {check.name}")
                 try:
-                    res = check.run(file_path, context=None)
+                    res = check.run(file_path, context=check_context)
                 except Exception as e:
                     res = CheckResult(status="fail", message=f"Check crashed: {e}")
                 file_res["checks"][check.name] = res

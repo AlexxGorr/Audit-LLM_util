@@ -544,6 +544,12 @@ def inspect(
              "(critical/major/minor). Взаимоисключающе с --json.",
         rich_help_panel="Inspect Behavior",
     ),
+    pickle_policy: str | None = typer.Option(
+        None, "--pickle-policy",
+        help="Политика pickle-чека: strict / balanced / permissive. "
+             "По умолчанию — balanced (PickleCheck.DEFAULT_POLICY).",
+        rich_help_panel="Inspect Behavior",
+    ),
     as_json: bool = typer.Option(
         False, "--json",
         help="Вывод в JSON (для CI/CD)",
@@ -591,6 +597,13 @@ def inspect(
     if findings and as_json:
         typer.echo("🚨 --findings и --json взаимоисключающие. Выбери одно.", err=True)
         raise typer.Exit(1)
+    if pickle_policy is not None and pickle_policy not in ("strict", "balanced", "permissive"):
+        typer.echo(
+            f"🚨 --pickle-policy: недопустимое значение {pickle_policy!r}. "
+            f"Допустимо: strict, balanced, permissive.",
+            err=True,
+        )
+        raise typer.Exit(1)
 
     config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
     raise typer.Exit(cmd_inspect(
@@ -601,6 +614,7 @@ def inspect(
         as_json=as_json,
         search=search,
         findings=findings,
+        pickle_policy=pickle_policy,
     ))
 
 

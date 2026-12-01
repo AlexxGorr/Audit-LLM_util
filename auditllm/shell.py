@@ -38,7 +38,7 @@ HELP_TEXT = """\
   list [--json] [--all]                                              Реестр моделей
   inbox [--new-only] [--json]                                        Файлы в папке
   inspect <file> [--show hash,header,pickle] [--search PATTERN]      Детали файла/Ручной анализ
-                 [--findings] [--json] [--all]
+                 [--findings] [--pickle-policy P] [--json] [--all]
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -255,16 +255,14 @@ class AuditShell:
             print(f"⚠️  etalon update завершился с кодом {code}")
 
     def _cmd_inspect(self, args: list[str]) -> None:
-        """inspect <file> [--show hash,header,pickle] [--search PATTERN] [--findings] [--json] [--all]"""
+        """inspect <file> [--show ...] [--search PATTERN] [--findings] [--pickle-policy P] [--json] [--all]"""
         as_json = "--json" in args
         all_files = "--all" in args
         findings = "--findings" in args
         check_names = None
         search = None
+        pickle_policy = None
         paths = []
-        if findings and as_json:
-            print("🚨 --findings и --json взаимоисключающие. Выбери одно.")
-            return
         i = 0
         while i < len(args):
             if args[i] == "--show" and i + 1 < len(args):
@@ -273,11 +271,22 @@ class AuditShell:
             elif args[i] == "--search" and i + 1 < len(args):
                 search = args[i + 1]
                 i += 2
+            elif args[i] == "--pickle-policy" and i + 1 < len(args):
+                pickle_policy = args[i + 1]
+                i += 2
             elif args[i].startswith("--"):
                 i += 1
             else:
                 paths.append(Path(args[i]))
                 i += 1
+
+        if findings and as_json:
+            print("🚨 --findings и --json взаимоисключающие. Выбери одно.")
+            return
+        if pickle_policy is not None and pickle_policy not in ("strict", "balanced", "permissive"):
+            print(f"🚨 --pickle-policy: недопустимое значение {pickle_policy!r}. "
+                  f"Допустимо: strict, balanced, permissive.")
+            return
 
         if not paths and not all_files:
             print("🚨 Укажи файлы или --all")
@@ -288,6 +297,7 @@ class AuditShell:
             paths=paths, all_files=all_files,
             check_names=check_names, as_json=as_json,
             search=search, findings=findings,
+            pickle_policy=pickle_policy,
         )
         if code != 0:
             print(f"⚠️  inspect завершился с кодом {code}")
