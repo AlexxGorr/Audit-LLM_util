@@ -37,7 +37,8 @@ HELP_TEXT = """\
   etalon update [--dry-run] [--yes] [--keep-state]                   Синхронизировать эталон (--yes — для CI)
   list [--json] [--all]                                              Реестр моделей
   inbox [--new-only] [--json]                                        Файлы в папке
-  inspect <file> [--show hash,header,pickle] [--json]                Детали файла/Ручной анализ файла
+  inspect <file> [--show hash,header,pickle] [--search PATTERN]      Детали файла/Ручной анализ
+                 [--findings] [--json] [--all]
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -254,12 +255,16 @@ class AuditShell:
             print(f"⚠️  etalon update завершился с кодом {code}")
 
     def _cmd_inspect(self, args: list[str]) -> None:
-        """inspect <file> [--show hash,header,pickle] [--search PATTERN] [--json] [--all]"""
+        """inspect <file> [--show hash,header,pickle] [--search PATTERN] [--findings] [--json] [--all]"""
         as_json = "--json" in args
         all_files = "--all" in args
+        findings = "--findings" in args
         check_names = None
         search = None
         paths = []
+        if findings and as_json:
+            print("🚨 --findings и --json взаимоисключающие. Выбери одно.")
+            return
         i = 0
         while i < len(args):
             if args[i] == "--show" and i + 1 < len(args):
@@ -282,7 +287,7 @@ class AuditShell:
             self.config, self.logger,
             paths=paths, all_files=all_files,
             check_names=check_names, as_json=as_json,
-            search=search,
+            search=search, findings=findings,
         )
         if code != 0:
             print(f"⚠️  inspect завершился с кодом {code}")
