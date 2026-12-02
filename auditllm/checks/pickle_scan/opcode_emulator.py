@@ -35,6 +35,7 @@ class OpcodeEvent:
 class EmulatorResult:
     events: list[OpcodeEvent] = field(default_factory=list)
     reduce_count: int = 0
+    reduce_build_count: int = 0
     stream_count: int = 0
     disassembly: list[dict] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
@@ -79,12 +80,15 @@ class OpcodeEmulator:
     def _run_one(self, data: bytes, offset: int, res: EmulatorResult) -> int | None:
         stack: list[Any] = []
         memo: dict[int, Any] = {}
+        state: dict[str, bool] = {"last_was_reduce": False}
         stop_pos: int | None = None
         try:
             for opcode, arg, pos in pickletools.genops(io.BytesIO(data[offset:])):
                 abs_pos = offset + pos
                 self._record(res, opcode.name, arg, abs_pos)
-                self._process(opcode.name, arg, abs_pos, stack, memo, res)
+                self._process(opcode.name, arg, abs_pos, stack, memo, res, state)
+                if opcode.name not in ("REDUCE", "BUILD"):
+                    state["last_was_reduce"] = False
                 if opcode.name == "STOP":
                     stop_pos = abs_pos
                     break
@@ -101,7 +105,8 @@ class OpcodeEmulator:
         res.disassembly.append({"pos": pos, "opcode": name, "arg": arg_repr[:80]})
 
     # ── семантика опкодов ───────────────────────────────────────
-    def _process(self, name, arg, pos, stack: list, memo: dict, res: EmulatorResult) -> None:
+    def _process(self, name, arg, pos, stack: list, memo: dict, res: EmulatorResult,
+                 state: dict[str, bool]) -> None:
         if name in _STR_OPCODES and isinstance(arg, str):
             stack.append(arg)
         elif name in _PUSH_OBJ:
@@ -165,12 +170,16 @@ class OpcodeEmulator:
                     stack.pop()
         elif name == "REDUCE":
             res.reduce_count += 1
+            state["last_was_reduce"] = True
             if stack:
                 stack.pop()  # args
             if stack:
                 stack.pop()  # callable
             stack.append(_OBJ)
         elif name == "BUILD":
+            if state.get("last_was_reduce"):
+                res.reduce_build_count += 1
+            state["last_was_reduce"] = False
             if stack:
                 stack.pop()
         elif name == "NEWOBJ":

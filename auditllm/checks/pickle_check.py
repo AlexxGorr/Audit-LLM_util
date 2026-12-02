@@ -113,6 +113,7 @@ class PickleCheck(Check):
             rctx = RuleContext(
                 policy=policy,
                 reduce_count=emu.reduce_count,
+                reduce_build_count=emu.reduce_build_count,
                 stream_count=emu.stream_count,
                 inner_file=ref.inner_path,
             )

@@ -31,6 +31,7 @@ class Finding:
 class RuleContext:
     policy: Policy = "balanced"
     reduce_count: int = 0
+    reduce_build_count: int = 0
     stream_count: int = 0
     inner_file: str | None = None
 
@@ -283,6 +284,13 @@ class RuleEngine:
             ))
 
         # R3: REDUCE → BUILD подряд → major
+        if ctx.reduce_build_count > 0:
+            out.append(Finding(
+                severity="major",
+                code="reduce_build",
+                message=f"{ctx.reduce_build_count} REDUCE→BUILD pair(s) in one stream",
+                pos=-1, inner_file=ctx.inner_file,
+            ))
 
 
         # R4: multi_stream + STACK_GLOBAL (во втором потоке) → critical
