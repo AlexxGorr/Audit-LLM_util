@@ -550,6 +550,12 @@ def inspect(
              "Для отладки инцидентов. Взаимоисключающе с --json.",
         rich_help_panel="Inspect Behavior",
     ),
+    container: bool = typer.Option(
+        False, "--container",
+        help="Показать дерево вложенных контейнеров (outer.zip!inner.zip!data.pkl). "
+             "Для отладки вложенных архивов. Взаимоисключающе с --json.",
+        rich_help_panel="Inspect Behavior",
+    ),
     pickle_policy: str | None = typer.Option(
         None, "--pickle-policy",
         help="Политика pickle-чека: strict / balanced / permissive. "
@@ -597,6 +603,7 @@ def inspect(
 
     Для поиска по metadata/opcodes используй --search PATTERN.
     Для полного disassembly pickle-потока — --disasm.
+    Для дерева вложенных контейнеров — --container.
     """
     if not paths and not all_files:
         typer.echo("🚨 Укажи файлы или --all", err=True)
@@ -607,8 +614,17 @@ def inspect(
     if disasm and as_json:
         typer.echo("🚨 --disasm и --json взаимоисключающие. Выбери одно.", err=True)
         raise typer.Exit(1)
+    if container and as_json:
+        typer.echo("🚨 --container и --json взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
     if findings and disasm:
         typer.echo("🚨 --findings и --disasm взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
+    if findings and container:
+        typer.echo("🚨 --findings и --container взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
+    if disasm and container:
+        typer.echo("🚨 --disasm и --container взаимоисключающие. Выбери одно.", err=True)
         raise typer.Exit(1)
     if pickle_policy is not None and pickle_policy not in ("strict", "balanced", "permissive"):
         typer.echo(
@@ -628,6 +644,7 @@ def inspect(
         search=search,
         findings=findings,
         disasm=disasm,
+        container=container,
         pickle_policy=pickle_policy,
     ))
 

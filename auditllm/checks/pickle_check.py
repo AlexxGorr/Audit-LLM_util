@@ -83,6 +83,7 @@ class PickleCheck(Check):
                     "reduce_count": 0,
                     "stream_count": 0,
                     "disassembly": [],
+                    "containers": [],
                 },
             )
 
@@ -91,6 +92,7 @@ class PickleCheck(Check):
         reduce_total = 0
         stream_total = 0
         disassembly: list[dict] = []
+        containers: list[dict] = []
 
         for ref in walk.streams:
             if cancel_check and cancel_check():
@@ -101,6 +103,10 @@ class PickleCheck(Check):
             emu = self._emulator.run(ref.data, truncated=False)
             reduce_total += emu.reduce_count
             stream_total += emu.stream_count
+            containers.append({
+                "path": ref.inner_path,
+                "chain": list(ref.container_chain),
+            })
             for d in emu.disassembly:
                 d["inner_file"] = ref.inner_path
                 disassembly.append(d)
@@ -129,6 +135,7 @@ class PickleCheck(Check):
                 "reduce_count": reduce_total,
                 "stream_count": stream_total,
                 "disassembly": disassembly,
+                "containers": containers,
             },
         )
         result.duration_ms = duration_ms

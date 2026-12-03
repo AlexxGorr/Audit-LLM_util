@@ -881,6 +881,7 @@ def cmd_inspect(
         search: str | None = None,
         findings: bool = False,
         disasm: bool = False,
+        container: bool = False,
         pickle_policy: str | None = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
@@ -972,6 +973,10 @@ def cmd_inspect(
     # disasm — полный disassembly потока (все опкоды, лимит 1000)
     if disasm:
         _print_disasm_table(results)
+        return 0
+    # container — дерево вложенных контейнеров
+    if container:
+        _print_container_tree(results)
         return 0
     # F2: ручной анализ (поиск по metadata/opcodes)
     if search:
@@ -1402,6 +1407,44 @@ def _print_inspect_table(results: list):
             if check_res.details:
                 _print_details(check_res.details)
             print()
+
+
+def _print_container_tree(results: list) -> None:
+    """Печатает дерево вложенных контейнеров (из details.containers)."""
+    any_rows = False
+
+    for file_res in results:
+        pickle_res = file_res.get("checks", {}).get("pickle")
+        if pickle_res is None:
+            continue
+        if pickle_res.status == "skip":
+            continue
+
+        details = pickle_res.details or {}
+        containers = details.get("containers", [])
+        if not containers:
+            continue
+
+        any_rows = True
+
+        print(f"📄 {file_res['name']} ({file_res['size_human']})")
+        print(f"   {file_res['path']}")
+        print(f"   pickle: [{_status_short(pickle_res.status)}] "
+              f"policy={details.get('policy', '?')} "
+              f"streams={details.get('stream_count', 0)}")
+        print()
+
+        for item in containers:
+            chain = item.get("chain") or [item.get("path", "?")]
+            for depth, name in enumerate(chain):
+                indent = "   " * depth
+                branch = "└── " if depth > 0 else "📦 "
+                print(f"      {indent}{branch}{name}")
+        print()
+
+    if not any_rows:
+        print("✅ Контейнеров не найдено (pickle: skip или нет потоков)")
+        print()
 
 
 def _print_disasm_table(results: list) -> None:

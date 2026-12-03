@@ -38,8 +38,8 @@ HELP_TEXT = """\
   list [--json] [--all]                                              Реестр моделей
   inbox [--new-only] [--json]                                        Файлы в папке
   inspect <file> [--show hash,header,pickle] [--search PATTERN]      Детали файла/Ручной анализ
-                 [--findings] [--disasm] [--pickle-policy P] 
-                 [--json] [--all]
+                 [--findings] [--disasm] [--container] 
+                 [--pickle-policy P] [--json] [--all]
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -256,11 +256,13 @@ class AuditShell:
             print(f"⚠️  etalon update завершился с кодом {code}")
 
     def _cmd_inspect(self, args: list[str]) -> None:
-        """inspect <file> [--show ...] [--search PATTERN] [--findings] [--disasm] [--pickle-policy P] [--json] [--all]"""
+        """inspect <file> [--show ...] [--search PATTERN] [--findings] [--disasm]
+        [--container] [--pickle-policy P] [--json] [--all]"""
         as_json = "--json" in args
         all_files = "--all" in args
         findings = "--findings" in args
         disasm = "--disasm" in args
+        container = "--container" in args
         check_names = None
         search = None
         pickle_policy = None
@@ -288,8 +290,17 @@ class AuditShell:
         if disasm and as_json:
             print("🚨 --disasm и --json взаимоисключающие. Выбери одно.")
             return
+        if container and as_json:
+            print("🚨 --container и --json взаимоисключающие. Выбери одно.")
+            return
         if findings and disasm:
             print("🚨 --findings и --disasm взаимоисключающие. Выбери одно.")
+            return
+        if findings and container:
+            print("🚨 --findings и --container взаимоисключающие. Выбери одно.")
+            return
+        if disasm and container:
+            print("🚨 --disasm и --container взаимоисключающие. Выбери одно.")
             return
         if pickle_policy is not None and pickle_policy not in ("strict", "balanced", "permissive"):
             print(f"🚨 --pickle-policy: недопустимое значение {pickle_policy!r}. "
@@ -306,6 +317,7 @@ class AuditShell:
             check_names=check_names, as_json=as_json,
             search=search, findings=findings,
             disasm=disasm,
+            container=container,
             pickle_policy=pickle_policy,
         )
         if code != 0:
