@@ -544,6 +544,12 @@ def inspect(
              "(critical/major/minor). Взаимоисключающе с --json.",
         rich_help_panel="Inspect Behavior",
     ),
+    disasm: bool = typer.Option(
+        False, "--disasm",
+        help="Показать полный disassembly pickle-потока (все опкоды, лимит 1000). "
+             "Для отладки инцидентов. Взаимоисключающе с --json.",
+        rich_help_panel="Inspect Behavior",
+    ),
     pickle_policy: str | None = typer.Option(
         None, "--pickle-policy",
         help="Политика pickle-чека: strict / balanced / permissive. "
@@ -590,12 +596,19 @@ def inspect(
     Для проверки хеша используй --show hash (читает весь файл).
 
     Для поиска по metadata/opcodes используй --search PATTERN.
+    Для полного disassembly pickle-потока — --disasm.
     """
     if not paths and not all_files:
         typer.echo("🚨 Укажи файлы или --all", err=True)
         raise typer.Exit(1)
     if findings and as_json:
         typer.echo("🚨 --findings и --json взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
+    if disasm and as_json:
+        typer.echo("🚨 --disasm и --json взаимоисключающие. Выбери одно.", err=True)
+        raise typer.Exit(1)
+    if findings and disasm:
+        typer.echo("🚨 --findings и --disasm взаимоисключающие. Выбери одно.", err=True)
         raise typer.Exit(1)
     if pickle_policy is not None and pickle_policy not in ("strict", "balanced", "permissive"):
         typer.echo(
@@ -614,6 +627,7 @@ def inspect(
         as_json=as_json,
         search=search,
         findings=findings,
+        disasm=disasm,
         pickle_policy=pickle_policy,
     ))
 

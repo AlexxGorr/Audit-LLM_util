@@ -880,6 +880,7 @@ def cmd_inspect(
         as_json: bool = False,
         search: str | None = None,
         findings: bool = False,
+        disasm: bool = False,
         pickle_policy: str | None = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
@@ -967,6 +968,10 @@ def cmd_inspect(
     # findings — только структурированный список (без magic/header/disassembly)
     if findings:
         _print_findings_table(results)
+        return 0
+    # disasm — полный disassembly потока (все опкоды, лимит 1000)
+    if disasm:
+        _print_disasm_table(results)
         return 0
     # F2: ручной анализ (поиск по metadata/opcodes)
     if search:
@@ -1397,6 +1402,46 @@ def _print_inspect_table(results: list):
             if check_res.details:
                 _print_details(check_res.details)
             print()
+
+
+def _print_disasm_table(results: list) -> None:
+    """Печатает полный disassembly pickle-потока (из details.disassembly)."""
+    any_rows = False
+
+    for file_res in results:
+        pickle_res = file_res.get("checks", {}).get("pickle")
+        if pickle_res is None:
+            continue
+        if pickle_res.status == "skip":
+            continue
+
+        details = pickle_res.details or {}
+        disassembly = details.get("disassembly", [])
+        if not disassembly:
+            continue
+
+        any_rows = True
+
+        print(f"📄 {file_res['name']} ({file_res['size_human']})")
+        print(f"   {file_res['path']}")
+        print(f"   pickle: [{_status_short(pickle_res.status)}] "
+              f"policy={details.get('policy', '?')} "
+              f"opcodes={len(disassembly)}")
+        print()
+
+        for item in disassembly:
+            pos = item.get("pos", -1)
+            opcode = item.get("opcode", "?")
+            arg = item.get("arg", "")
+            inner = item.get("inner_file")
+            prefix = f"{inner}: " if inner else ""
+            arg_str = f" {arg}" if arg else ""
+            print(f"      {prefix}{pos:>4}: {opcode:<20}{arg_str}")
+        print()
+
+    if not any_rows:
+        print("✅ Disassembly пуст (pickle: skip или нет потоков)")
+        print()
 
 
 def _print_findings_table(results: list) -> None:
