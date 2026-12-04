@@ -346,20 +346,6 @@ audit_llm/
         └── __init__.py # REGISTRY, get_checks, register_check
 ```
 
-## Backlog (pickle-сканер)
-
-Закрыто:
-
-- ✅ `--disasm` — полный disassembly потока (`details.disassembly`, лимит 1000) — `92ada48`
-- ✅ `--container` — дерево вложенных контейнеров (`details.containers`) — `87090c5`
-- ✅ `reduce_build` — правило `REDUCE → BUILD` подряд → `major` — `222dff0`
-
-Осталось (низкий приоритет):
-
-- **`cancel_check` в `cmd_inspect`** — сейчас `inspect` не пробрасывает `cancel_check` в `ContainerWalker`; на больших ZIP-бомбах отмена не остановит обход. `inspect` — быстрая команда, поэтому приоритет низкий.
-- **`pickle_max_stream_mb`** — `MAX_PICKLE_STREAM_BYTES` (50 MB) жёстко зашит; вынести в `context["pickle_max_stream_mb"]`. Большие `data.pkl` дают `truncated_stream` в `warnings` — видно, но не сканируется.
-- **`numpy` в dev-extras** — `numpy` нет в `pyproject.toml`, `test_npy_object_dtype` → `skip`. Решить: добавить в `[dev]` или оставить soft-dependency (`.npy`-путь покрыт кодом с warning `npy_no_numpy`).
-
 ````markdown
 ## Тесты
 
