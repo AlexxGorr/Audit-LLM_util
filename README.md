@@ -149,9 +149,12 @@ auditllm inspect model.gguf --json
 auditllm inspect model.pth --findings                      # структурированный список findings
 auditllm inspect model.pth --findings --pickle-policy permissive  # разбор без блокировки
 auditllm inspect model.pth --pickle-policy strict           # строгий режим
+auditllm inspect model.pth --disasm                         # полный disassembly потока (все опкоды, лимит 1000)
+auditllm inspect model.pth --container                      # дерево вложенных контейнеров (outer.zip!inner.zip!data.pkl)
 ```
 
 **Ручной анализ:** `--search PATTERN` — поиск по `header.metadata` и `pickle.disassembly`.  
+**Режимы вывода pickle:** `--findings` (только findings), `--disasm` (весь поток опкодов), `--container` (дерево контейнеров). Взаимоисключающие с `--json` и между собой.  
 **GGUF metadata:** architecture, context_length, embedding_length, block_count, quantization, license, rope.freq_base, head_count_kv и др.
 
 ### `promote` — из state в эталон (без сканирования)
@@ -255,6 +258,7 @@ auditllm shell
 - `reduce_chain` — `REDUCE` на hard-blocked global → `critical`
 - `reduce_chain_soft` — `REDUCE` на soft global → `major`
 - `many_reduces` — `>2 REDUCE` в потоке → `major`
+- `reduce_build` — `REDUCE → BUILD` строго подряд (типичный паттерн `__reduce__`-эксплойта) → `major`
 - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке → `critical` (balanced/strict), `minor` (permissive)
 - `multi_stream_global` — `STACK_GLOBAL` во втором потоке → `critical`
 
@@ -277,8 +281,9 @@ auditllm shell
 - `policy` — активная политика
 - `findings_count` — общее число findings
 - `inner_files` — первые 10 имён внутри контейнера
+- `containers[]` — по одному `{path, chain}` на каждый поток: `path` = `outer.zip!inner.zip!data.pkl`, `chain` = `["outer.zip", "inner.zip", "data.pkl"]`
 - `container_truncated` — бюджет/лимит исчерпан
-- `reduce_count`, `stream_count`, `disassembly` (лимит 1000 опкодов)
+- `reduce_count`, `reduce_build_count`, `stream_count`, `disassembly` (лимит 1000 опкодов)
 
 **Пример:**
 ```bash
@@ -340,6 +345,20 @@ audit_llm/
         │ └── __init__.py
         └── __init__.py # REGISTRY, get_checks, register_check
 ```
+
+## Backlog (pickle-сканер)
+
+Закрыто:
+
+- ✅ `--disasm` — полный disassembly потока (`details.disassembly`, лимит 1000) — `92ada48`
+- ✅ `--container` — дерево вложенных контейнеров (`details.containers`) — `87090c5`
+- ✅ `reduce_build` — правило `REDUCE → BUILD` подряд → `major` — `222dff0`
+
+Осталось (низкий приоритет):
+
+- **`cancel_check` в `cmd_inspect`** — сейчас `inspect` не пробрасывает `cancel_check` в `ContainerWalker`; на больших ZIP-бомбах отмена не остановит обход. `inspect` — быстрая команда, поэтому приоритет низкий.
+- **`pickle_max_stream_mb`** — `MAX_PICKLE_STREAM_BYTES` (50 MB) жёстко зашит; вынести в `context["pickle_max_stream_mb"]`. Большие `data.pkl` дают `truncated_stream` в `warnings` — видно, но не сканируется.
+- **`numpy` в dev-extras** — `numpy` нет в `pyproject.toml`, `test_npy_object_dtype` → `skip`. Решить: добавить в `[dev]` или оставить soft-dependency (`.npy`-путь покрыт кодом с warning `npy_no_numpy`).
 
 ````markdown
 ## Тесты
