@@ -39,7 +39,8 @@ HELP_TEXT = """\
   inbox [--new-only] [--json]                                        Файлы в папке
   inspect <file> [--show hash,header,pickle] [--search PATTERN]      Детали файла/Ручной анализ
                  [--findings] [--disasm] [--container] 
-                 [--pickle-policy P] [--json] [--all]
+                 [--pickle-policy P] [--json] 
+                 [--all] [--no-progress]
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -257,12 +258,13 @@ class AuditShell:
 
     def _cmd_inspect(self, args: list[str]) -> None:
         """inspect <file> [--show ...] [--search PATTERN] [--findings] [--disasm]
-        [--container] [--pickle-policy P] [--json] [--all]"""
+        [--container] [--pickle-policy P] [--json] [--all] [--no-progress]"""
         as_json = "--json" in args
         all_files = "--all" in args
         findings = "--findings" in args
         disasm = "--disasm" in args
         container = "--container" in args
+        no_progress = "--no-progress" in args
         check_names = None
         search = None
         pickle_policy = None
@@ -311,6 +313,9 @@ class AuditShell:
             print("🚨 Укажи файлы или --all")
             return
 
+        progress = None
+        if no_progress:
+            progress = ProgressReporter(enabled=False)
         code = cmd_inspect(
             self.config, self.logger,
             paths=paths, all_files=all_files,
@@ -319,6 +324,7 @@ class AuditShell:
             disasm=disasm,
             container=container,
             pickle_policy=pickle_policy,
+            progress=progress,
         )
         if code != 0:
             print(f"⚠️  inspect завершился с кодом {code}")

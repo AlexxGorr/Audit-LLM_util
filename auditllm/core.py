@@ -871,6 +871,62 @@ def cmd_inbox(
     return 0
 
 
+class _InspectReporter:
+    """Адаптер над Spinner/ProgressReporter для cmd_inspect."""
+
+    def __init__(self, progress: "ProgressReporter | None", spinner_enabled: bool) -> None:
+        self._progress = progress
+        self._spinner_cm = None
+        self._spinner = None
+        self._spinner_enabled = spinner_enabled and progress is None
+
+    def __enter__(self):
+        if self._progress is not None:
+            self._progress.start([])
+        elif self._spinner_enabled:
+            self._spinner_cm = Spinner(enabled=True, prefix="🔍 ")
+            self._spinner = self._spinner_cm.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._progress is not None:
+            self._progress.finish()
+        if self._spinner_cm is not None:
+            self._spinner_cm.__exit__(exc_type, exc, tb)
+        return False
+
+    def update_file(self, i: int, file_path: Path, total: int) -> None:
+        if self._progress is not None:
+            try:
+                size = file_path.stat().st_size
+            except OSError:
+                size = 0
+            self._progress.start([(file_path.name, size)])
+            self._progress.start_file(0)
+        elif self._spinner is not None:
+            self._spinner.update(f"{file_path.name} ({i + 1}/{total})")
+
+    def update_check(self, file_path: Path, check_name: str) -> None:
+        if self._progress is not None:
+            self._progress.start_check(check_name)
+        elif self._spinner is not None:
+            self._spinner.update(f"{file_path.name} — {check_name}")
+
+    def finish_check(self, check_name: str, status: str) -> None:
+        if self._progress is not None:
+            self._progress.finish_check(status=status)
+
+    def finish_file(self) -> None:
+        if self._progress is not None:
+            self._progress.finish_file()
+
+
+def _inspect_reporter(
+    progress: "ProgressReporter | None", spinner_enabled: bool,
+) -> _InspectReporter:
+    return _InspectReporter(progress=progress, spinner_enabled=spinner_enabled)
+
+
 def cmd_inspect(
         config: Config,
         logger: logging.Logger,
@@ -883,6 +939,7 @@ def cmd_inspect(
         disasm: bool = False,
         container: bool = False,
         pickle_policy: str | None = None,
+        progress: "ProgressReporter | None" = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
     if all_files:
@@ -933,11 +990,21 @@ def cmd_inspect(
         check_context = {"pickle_policy": pickle_policy}
 
     results = []
-    use_spinner = not as_json
+    use_progress = (
+            not as_json
+            and progress is None
+            and check_names is not None
+            and "hash" in check_names
+    )
 
-    with Spinner(enabled=use_spinner, prefix="🔍 ") as spinner:
+    if use_progress:
+        progress = ProgressReporter(enabled=True, use_tty=True)
+
+    with _inspect_reporter(
+            progress=progress, spinner_enabled=not as_json,
+    ) as reporter:
         for i, file_path in enumerate(files):
-            spinner.update(f"{file_path.name} ({i + 1}/{len(files)})")
+            reporter.update_file(i, file_path, len(files))
 
             file_res = {"path": str(file_path), "name": file_path.name}
             try:
@@ -957,13 +1024,18 @@ def cmd_inspect(
                     )
                     continue
 
-                spinner.update(f"{file_path.name} — {check.name}")
+                reporter.update_check(file_path, check.name)
                 try:
-                    res = check.run(file_path, context=check_context)
+                    res = check.run(
+                        file_path, context=check_context,
+                        progress=progress,
+                    )
                 except Exception as e:
                     res = CheckResult(status="fail", message=f"Check crashed: {e}")
+                reporter.finish_check(check.name, res.status)
                 file_res["checks"][check.name] = res
 
+            reporter.finish_file()
             results.append(file_res)
 
     # findings — только структурированный список (без magic/header/disassembly)

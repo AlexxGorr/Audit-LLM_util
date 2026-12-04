@@ -587,6 +587,11 @@ def inspect(
         help="Переопределить карантин",
         rich_help_panel="Path Overrides",
     ),
+    no_progress: bool = typer.Option(
+        False, "--no-progress",
+        help="Отключить прогресс-бар (актуально для --show hash)",
+        rich_help_panel="Output",
+    ),
     verbose: bool = typer.Option(
         False, "-v", "--verbose",
         help="Подробный вывод",
@@ -604,6 +609,7 @@ def inspect(
     Для поиска по metadata/opcodes используй --search PATTERN.
     Для полного disassembly pickle-потока — --disasm.
     Для дерева вложенных контейнеров — --container.
+    Для --show hash показывается прогресс-бар (отключить: --no-progress).
     """
     if not paths and not all_files:
         typer.echo("🚨 Укажи файлы или --all", err=True)
@@ -635,6 +641,7 @@ def inspect(
         raise typer.Exit(1)
 
     config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
+    progress = _make_progress(no_progress=no_progress)
     raise typer.Exit(cmd_inspect(
         config, logger,
         paths=paths,
@@ -646,6 +653,7 @@ def inspect(
         disasm=disasm,
         container=container,
         pickle_policy=pickle_policy,
+        progress=progress if no_progress else None,
     ))
 
 
