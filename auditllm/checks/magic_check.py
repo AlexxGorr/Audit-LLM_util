@@ -33,6 +33,20 @@ class MagicCheck(Check):
     def supports(self, file_path: Path) -> bool:
         return file_path.suffix.lower() in self.SUPPORTED
 
+    @staticmethod
+    def _detect_safetensors(header: bytes) -> bool:
+        """safetensors: 8-byte LE uint64 (JSON length) + JSON starting with '{'.
+
+        No fixed magic: first 8 bytes are a length prefix, so startswith
+        cannot match. Validate length is sane and JSON begins with '{'.
+        """
+        if len(header) < 9:
+            return False
+        n = int.from_bytes(header[:8], "little")
+        if n <= 0 or n > 100_000_000:
+            return False
+        return header[8:9] == b"{"
+
     def run(
         self,
         file_path: Path,
@@ -57,6 +71,9 @@ class MagicCheck(Check):
             if header.startswith(magic):
                 detected = fmt
                 break
+
+        if detected is None and self._detect_safetensors(header):
+            detected = "safetensors"
 
         duration_ms = int((time.monotonic() - start) * 1000)
 
