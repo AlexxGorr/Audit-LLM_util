@@ -28,7 +28,10 @@ class HeaderCheck(Check):
     def supports(self, file_path: Path) -> bool:
         return file_path.suffix.lower() in self.SUPPORTED
 
-    def run(self, file_path, context=None, progress=None) -> CheckResult:
+    def run(self, file_path,
+            context=None,
+            progress=None,
+            cancel_check=None) -> CheckResult:
         start = time.monotonic()
         suffix = file_path.suffix.lower()
 
