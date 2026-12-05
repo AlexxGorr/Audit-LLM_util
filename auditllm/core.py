@@ -1083,6 +1083,8 @@ def cmd_inspect(
     return 0
 
 
+PROMOTE_REQUIRED_CHECKS = frozenset({"magic", "pickle"})
+
 def cmd_promote(
     config: Config,
     logger: logging.Logger,
@@ -1138,6 +1140,7 @@ def cmd_promote(
     added_with_warn = []
     added_forced = []
     skipped_fail = []
+    skipped_incomplete = []
     skipped_not_in_state = []
     skipped_no_hash = []
     skipped_already_in_etalon = []
@@ -1153,6 +1156,12 @@ def cmd_promote(
             continue
 
         checks = entry.get("checks", {})
+        missing_required = [
+            name for name in PROMOTE_REQUIRED_CHECKS if name not in checks
+        ]
+        if missing_required and not force:
+            skipped_incomplete.append(path)
+            continue
         has_fail = any(r.get("status") == "fail" for r in checks.values())
         has_warn = any(r.get("status") == "warn" for r in checks.values())
 
@@ -1188,7 +1197,7 @@ def cmd_promote(
         print("🔍 Dry run — эталон НЕ изменён")
         _print_added_lists(added_clean, added_with_warn, added_forced)
         _print_skipped_lists(
-            skipped_fail, skipped_not_in_state,
+            skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
         )
         if not (added_clean or added_with_warn or added_forced):
@@ -1199,7 +1208,7 @@ def cmd_promote(
     if total_added == 0:
         print("Нечего добавлять в эталон")
         _print_skipped_lists(
-            skipped_fail, skipped_not_in_state,
+            skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
         )
         return 0
@@ -1224,6 +1233,7 @@ def cmd_promote(
         "added_with_warn": added_with_warn,
         "added_forced": added_forced,
         "skipped_fail": skipped_fail,
+        "skipped_incomplete": skipped_incomplete,
         "skipped_not_in_state": skipped_not_in_state,
         "skipped_no_hash": skipped_no_hash,
     }})
@@ -1235,6 +1245,7 @@ def cmd_promote(
             "added_with_warn": added_with_warn,
             "added_forced": added_forced,
             "skipped_fail": skipped_fail,
+            "skipped_incomplete": skipped_incomplete,
             "skipped_not_in_state": skipped_not_in_state,
             "skipped_no_hash": skipped_no_hash,
         }
@@ -1243,7 +1254,7 @@ def cmd_promote(
         print(f"✅ Эталон обновлён: {len(updated)} файлов")
         _print_added_lists(added_clean, added_with_warn, added_forced)
         _print_skipped_lists(
-            skipped_fail, skipped_not_in_state,
+            skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
         )
 
@@ -1275,13 +1286,22 @@ def _print_added_lists(added_clean, added_with_warn, added_forced):
                 print(f"      - {p}")
 
 
-def _print_skipped_lists(skipped_fail, skipped_not_in_state, skipped_no_hash, skipped_already_in_etalon):
+def _print_skipped_lists(
+    skipped_fail, skipped_incomplete, skipped_not_in_state,
+    skipped_no_hash, skipped_already_in_etalon,
+):
     """Печатает skipped-списки: всегда в столбик."""
     if skipped_fail:
         print(f"   ❌ Пропущены (fail, {len(skipped_fail)}):")
         for p in skipped_fail:
             print(f"      - {p}")
         print(f"      Используй --force для принудительного добавления")
+    if skipped_incomplete:
+        print(f"   ⛔ Пропущены (неполная проверка, {len(skipped_incomplete)}):")
+        for p in skipped_incomplete:
+            print(f"      - {p}")
+        print(f"      Нужны проверки: {', '.join(sorted(PROMOTE_REQUIRED_CHECKS))}. "
+              f"Запусти: auditllm audit <file> (без --check) или добавь --force")
     if skipped_not_in_state:
         print(f"   ⏭️  Нет в state ({len(skipped_not_in_state)}):")
         for p in skipped_not_in_state:
