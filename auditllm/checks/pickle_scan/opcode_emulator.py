@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 import pickletools
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 
 class _Mark:
@@ -28,6 +28,7 @@ class OpcodeEvent:
     opcode: str
     pos: int
     module_attr: str | None = None
+    reduce_return: str | None = None
     anomaly: str | None = None  # dynamic_global / stack_underflow / multi_stream / memo_miss
 
 
@@ -53,6 +54,51 @@ _PUSH_OBJ = frozenset({
     "EMPTY_LIST", "EMPTY_TUPLE", "EMPTY_DICT", "EMPTY_SET",
     "EXT1", "EXT2", "EXT4", "PERSID", "BINPERSID", "NEXT_BUFFER",
 })
+
+
+# ── Статический резолв возвращаемого значения REDUCE ───────────
+# callable (module.attr) -> функция(args: list[Any]) -> str | None
+# Возвращает строковое представление "module.attr", которое вернёт вызов,
+# или None, если разрешить статически нельзя.
+def _resolve_pkgutil_resolve_name(args: list[Any]) -> str | None:
+    """pkgutil.resolve_name('os:system') -> 'os.system'."""
+    if not args or not isinstance(args[0], str):
+        return None
+    spec = args[0]
+    if ":" in spec:
+        module, _, attr = spec.partition(":")
+        return f"{module}.{attr}" if module and attr else None
+    return None
+
+
+def _resolve_getattr(args: list[Any]) -> str | None:
+    """getattr('module.attr', 'name') -> 'module.attr.name'."""
+    if len(args) < 2 or not isinstance(args[0], str) or not isinstance(args[1], str):
+        return None
+    return f"{args[0]}.{args[1]}"
+
+
+def _resolve_attrgetter(args: list[Any]) -> str | None:
+    """operator.attrgetter('name')('module.attr') -> 'module.attr.name'.
+
+    В pickle attrgetter сначала вызывается с именем атрибута (возвращает
+    callable), потом результат вызывается с объектом. Первый REDUCE даёт
+    callable — его статически не разрешить без промежуточного состояния.
+    Поэтому ловим только паттерн, где args — уже объект (строка module.attr).
+    """
+    return None
+
+
+def _resolve_operator_methodcaller(args: list[Any]) -> str | None:
+    return None
+
+
+_REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
+    "pkgutil.resolve_name": _resolve_pkgutil_resolve_name,
+    "getattr": _resolve_getattr,
+    "operator.attrgetter": _resolve_attrgetter,
+    "operator.methodcaller": _resolve_operator_methodcaller,
+}
 
 
 class OpcodeEmulator:
@@ -147,9 +193,11 @@ class OpcodeEmulator:
             module = stack.pop()
             if not isinstance(module, str) or not isinstance(attr, str):
                 res.events.append(OpcodeEvent(name, pos, anomaly="dynamic_global"))
+                stack.append(_OBJ)
             else:
-                res.events.append(OpcodeEvent(name, pos, module_attr=f"{module}.{attr}"))
-            stack.append(_OBJ)
+                full = f"{module}.{attr}"
+                res.events.append(OpcodeEvent(name, pos, module_attr=full))
+                stack.append(full)
         elif name in ("TUPLE", "LIST", "DICT", "SET", "FROZENSET"):
             self._pop_mark(stack)
             stack.append(_OBJ)
@@ -157,10 +205,12 @@ class OpcodeEmulator:
             self._pop_mark(stack)
         elif name in ("TUPLE1", "TUPLE2", "TUPLE3"):
             n = {"TUPLE1": 1, "TUPLE2": 2, "TUPLE3": 3}[name]
+            items = []
             for _ in range(n):
                 if stack:
-                    stack.pop()
-            stack.append(_OBJ)
+                    items.append(stack.pop())
+            items.reverse()
+            stack.append(tuple(items))
         elif name == "APPEND":
             if stack:
                 stack.pop()
@@ -171,11 +221,15 @@ class OpcodeEmulator:
         elif name == "REDUCE":
             res.reduce_count += 1
             state["last_was_reduce"] = True
-            if stack:
-                stack.pop()  # args
-            if stack:
-                stack.pop()  # callable
+            args = stack.pop() if stack else None
+            callable_ = stack.pop() if stack else None
+            reduce_return = self._resolve_reduce_return(callable_, args, pos, res)
             stack.append(_OBJ)
+            if reduce_return:
+                # дополнительное событие, чтобы RuleEngine увидел результат
+                res.events.append(OpcodeEvent(
+                    "REDUCE_RETURN", pos, reduce_return=reduce_return,
+                ))
         elif name == "BUILD":
             if state.get("last_was_reduce"):
                 res.reduce_build_count += 1
@@ -202,6 +256,26 @@ class OpcodeEmulator:
                 stack.pop()
             stack.append(_OBJ)
         # PROTO / FRAME / STOP — без изменений стека
+
+    def _resolve_reduce_return(
+            self, callable_: Any, args: Any, pos: int, res: EmulatorResult,
+    ) -> str | None:
+        """Статически разрешить возвращаемое значение REDUCE для известных гаджетов."""
+        if not isinstance(callable_, str):
+            return None
+        resolver = _REDUCE_RESOLVERS.get(callable_)
+        if resolver is None:
+            return None
+        # args должен быть списком/кортежем; в эмуляторе это _OBJ или список строк
+        if isinstance(args, (list, tuple)):
+            arg_list = list(args)
+        else:
+            arg_list = []
+        try:
+            return resolver(arg_list)
+        except Exception:  # noqa: BLE001
+            return None
+
 
     def _emit_module_attr(self, name: str, arg: Any, pos: int, res: EmulatorResult) -> None:
         if isinstance(arg, tuple) and len(arg) == 2:

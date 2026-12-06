@@ -180,7 +180,7 @@ class RuleEngine:
             if ev.anomaly:
                 findings.append(self._anomaly_to_finding(ev, ctx))
                 continue
-            if not ev.module_attr:
+            if not ev.module_attr and not ev.reduce_return:
                 continue
             findings.append(self._match_module_attr(ev, ctx))
 
@@ -191,11 +191,12 @@ class RuleEngine:
 
     # ── отдельный module.attr ──────────────────────────────────
     def _match_module_attr(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
-        full = ev.module_attr or ""
+        full = ev.reduce_return or ev.module_attr or ""
+        code_prefix = "reduce_return_" if ev.reduce_return else ""
         if full in HARD_BLOCK:
             return Finding(
                 severity="critical",
-                code="hard_block",
+                code=f"{code_prefix}hard_block" if code_prefix else "hard_block",
                 message=f"{full} ({HARD_BLOCK[full]})",
                 pos=ev.pos,
                 module_attr=full,
@@ -205,7 +206,7 @@ class RuleEngine:
         if module in SOFT_MODULES_MAJOR:
             return Finding(
                 severity="major",
-                code="soft_major",
+                code=f"{code_prefix}soft_major" if code_prefix else "soft_major",
                 message=f"{full} ({SOFT_MODULES_MAJOR[module]})",
                 pos=ev.pos,
                 module_attr=full,
@@ -214,7 +215,7 @@ class RuleEngine:
         if module in SOFT_MODULES_MINOR:
             return Finding(
                 severity="minor",
-                code="soft_minor",
+                code=f"{code_prefix}soft_minor" if code_prefix else "soft_minor",
                 message=f"{full} ({SOFT_MODULES_MINOR[module]})",
                 pos=ev.pos,
                 module_attr=full,
@@ -231,7 +232,7 @@ class RuleEngine:
             )
         return Finding(
             severity="minor",
-            code="unknown_import",
+            code=f"{code_prefix}unknown_import" if code_prefix else "unknown_import",
             message=f"imports {full}",
             pos=ev.pos,
             module_attr=full,
