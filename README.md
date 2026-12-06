@@ -142,15 +142,17 @@ auditllm inbox --json
 
 ```bash
 auditllm inspect model.gguf              # быстрые проверки (magic + header + pickle)
-auditllm inspect model.gguf --show hash  # + hash (медленно)
+auditllm inspect model.gguf --show hash  # + hash (медленно; показывает прогресс-бар)
 auditllm inspect --all                    # все файлы в папке
 auditllm inspect model.gguf --search "llama"     # поиск по metadata/opcodes
 auditllm inspect model.gguf --json
 auditllm inspect model.pth --findings                      # структурированный список findings
 auditllm inspect model.pth --findings --pickle-policy permissive  # разбор без блокировки
 auditllm inspect model.pth --pickle-policy strict           # строгий режим
+auditllm inspect model.pth --pickle-strict-allowlist        # allowlist: неизвестный глобал → major
 auditllm inspect model.pth --disasm                         # полный disassembly потока (все опкоды, лимит 1000)
 auditllm inspect model.pth --container                      # дерево вложенных контейнеров (outer.zip!inner.zip!data.pkl)
+auditllm inspect model.gguf --show hash --no-progress       # без прогресс-бара
 ```
 
 **Ручной анализ:** `--search PATTERN` — поиск по `header.metadata` и `pickle.disassembly`.  
@@ -167,6 +169,8 @@ auditllm promote --dry-run             # показать, не менять
 ```
 
 **Мгновенно** — не сканирует файлы. После `promote` → `hash = [OK]` в `list`.
+
+Требует полной проверки: в state должны быть результаты magic и pickle (константа PROMOTE_REQUIRED_CHECKS). Если файл проверялся только с --check hash --check header, promote откажет (⛔ Пропущены (неполная проверка)) — иначе файл попал бы в эталон без проверки pickle. Обход — --force (осознанно).
 
 ### `etalon update` — синхронизация эталона с диском
 
@@ -227,8 +231,10 @@ auditllm shell
 
 ### `magic` — magic bytes
 
-Быстрая классификация формата: GGUF, HDF5, TFLite, GGML, ZIP, pickle.  
-`pass` — распознан, `warn` — неизвестные magic bytes.
+Быстрая классификация формата: GGUF, safetensors, HDF5, TFLite, GGML, ZIP, pickle.
+pass — распознан, warn — неизвестные magic bytes.
+
+safetensors не имеет фиксированной сигнатуры: первые 8 байт — little-endian uint64 (длина JSON-заголовка), затем JSON с {. Детекция — по длине в разумных пределах и первому байту { (не через startswith).
 
 ### `header` — заголовок модели
 
@@ -262,6 +268,14 @@ auditllm shell
 - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке → `critical` (balanced/strict), `minor` (permissive)
 - `multi_stream_global` — `STACK_GLOBAL` во втором потоке → `critical`
 
+**Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2026-3490): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
+- `reduce_return_hard_block` — гаджет вернул `HARD_BLOCK` (например, pkgutil.resolve_name("os:system") → os.system) → `critical`
+- `reduce_return_soft_major` / `reduce_return_soft_minor` / `reduce_return_unknown_import` — аналогично прямым аналогам
+
+**Allowlist (--pickle-strict-allowlist, context["pickle_strict_allowlist"]):**
+- `unknown_global_strict` — глобал не из `SAFE_GLOBALS` → `major` (независимо от политики; политика меняет только вердикт, `allowlist` — обнаружение)
+- `SAFE_GLOBALS` — минимальный белый список легитимных глобалов (torch/numpy/контейнеры/copyreg/_codecs), расширяется по мере ложных срабатываний
+
 **Политики** (`context["pickle_policy"]`, дефолт `balanced`):
 
 | Severity | `strict` | `balanced` | `permissive` |
@@ -276,7 +290,7 @@ auditllm shell
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
-- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`
+- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`
 - `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream`
 - `policy` — активная политика
 - `findings_count` — общее число findings
