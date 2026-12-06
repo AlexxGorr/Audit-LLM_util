@@ -939,6 +939,7 @@ def cmd_inspect(
         disasm: bool = False,
         container: bool = False,
         pickle_policy: str | None = None,
+        pickle_strict_allowlist: bool = False,
         progress: "ProgressReporter | None" = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
@@ -986,8 +987,12 @@ def cmd_inspect(
         return 1
 
     check_context: dict | None = None
-    if pickle_policy is not None:
-        check_context = {"pickle_policy": pickle_policy}
+    if pickle_policy is not None or pickle_strict_allowlist:
+        check_context = {}
+        if pickle_policy is not None:
+            check_context["pickle_policy"] = pickle_policy
+        if pickle_strict_allowlist:
+            check_context["pickle_strict_allowlist"] = True
 
     results = []
     use_progress = (

@@ -562,6 +562,13 @@ def inspect(
              "По умолчанию — balanced (PickleCheck.DEFAULT_POLICY).",
         rich_help_panel="Inspect Behavior",
     ),
+    pickle_strict_allowlist: bool = typer.Option(
+        False, "--pickle-strict-allowlist",
+        help="Allowlist-режим: любой глобал не из SAFE_GLOBALS → major "
+             "(unknown_global_strict). Меняет обнаружение, не вердикт. "
+             "Независим от --pickle-policy.",
+        rich_help_panel="Inspect Behavior",
+    ),
     as_json: bool = typer.Option(
         False, "--json",
         help="Вывод в JSON (для CI/CD)",
@@ -653,6 +660,7 @@ def inspect(
         disasm=disasm,
         container=container,
         pickle_policy=pickle_policy,
+        pickle_strict_allowlist=pickle_strict_allowlist,
         progress=progress if no_progress else None,
     ))
 

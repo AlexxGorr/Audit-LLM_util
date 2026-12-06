@@ -33,6 +33,7 @@ class RuleContext:
     reduce_count: int = 0
     reduce_build_count: int = 0
     stream_count: int = 0
+    strict_allowlist: bool = False
     inner_file: str | None = None
 
 
@@ -135,6 +136,35 @@ SOFT_MODULES_MINOR: dict[str, str] = {
 }
 
 
+# ── SAFE_GLOBALS: allowlist для strict_allowlist ──────────────
+# Минимальный белый список «безопасных» глобалов, встречающихся в
+# легитимных pickle (torch/numpy/контейнеры). Всё, чего нет в списке,
+# при strict_allowlist повышается до major (unknown_global_strict).
+# Расширять по мере ложных срабатываний, не наоборот.
+SAFE_GLOBALS: frozenset[str] = frozenset({
+    # builtins: контейнеры и примитивы
+    "builtins.set", "builtins.frozenset", "builtins.slice",
+    "builtins.complex", "builtins.bytearray", "builtins.bytes",
+    "builtins.int", "builtins.float", "builtins.str", "builtins.bool",
+    "builtins.list", "builtins.tuple", "builtins.dict",
+    # copyreg
+    "copyreg._reconstructor", "copyreg.__newobj__",
+    # codecs (используется в легитимных pickle)
+    "_codecs.encode",
+    # collections
+    "collections.OrderedDict", "collections.defaultdict",
+    # numpy (легитимные pickle от numpy)
+    "numpy.core.multiarray._reconstruct",
+    "numpy.ndarray", "numpy.dtype",
+    "numpy.core.multiarray.scalar",
+    # torch (легитимные pickle от torch)
+    "torch.Tensor", "torch.nn.parameter.Parameter",
+    "torch._utils._rebuild_tensor_v2",
+    "torch._utils._rebuild_parameter",
+    "torch.storage._load_from_bytes",
+})
+
+
 class RuleEngine:
     """Применяет hard/soft правила и контекстные эвристики."""
 
@@ -186,6 +216,15 @@ class RuleEngine:
                 severity="minor",
                 code="soft_minor",
                 message=f"{full} ({SOFT_MODULES_MINOR[module]})",
+                pos=ev.pos,
+                module_attr=full,
+                inner_file=ctx.inner_file,
+            )
+        if ctx.strict_allowlist and full not in SAFE_GLOBALS:
+            return Finding(
+                severity="major",
+                code="unknown_global_strict",
+                message=f"{full} not in allowlist (strict_allowlist)",
                 pos=ev.pos,
                 module_attr=full,
                 inner_file=ctx.inner_file,

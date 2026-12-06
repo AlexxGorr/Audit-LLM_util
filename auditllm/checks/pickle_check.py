@@ -49,6 +49,7 @@ class PickleCheck(Check):
         max_depth = int(ctx.get("pickle_max_depth", 3))
         budget_mb = int(ctx.get("pickle_unpack_budget_mb", 200))
         policy = ctx.get("pickle_policy", self.DEFAULT_POLICY)
+        strict_allowlist = bool(ctx.get("pickle_strict_allowlist", False))
 
         walker = ContainerWalker(
             max_depth=max_depth,
@@ -71,7 +72,7 @@ class PickleCheck(Check):
         if not walk.streams:
             return self._verdict.build(
                 findings=[],
-                ctx=RuleContext(policy=policy),
+                ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
                 parse_warnings=list(walk.warnings) or [{
                     "type": "no_pickle_stream",
                     "message": "no pickle-like stream found in container",
@@ -121,13 +122,14 @@ class PickleCheck(Check):
                 reduce_count=emu.reduce_count,
                 reduce_build_count=emu.reduce_build_count,
                 stream_count=emu.stream_count,
+                strict_allowlist=strict_allowlist,
                 inner_file=ref.inner_path,
             )
             all_findings.extend(self._rules.evaluate(emu.events, rctx))
 
         result = self._verdict.build(
             findings=all_findings,
-            ctx=RuleContext(policy=policy),
+            ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
             parse_warnings=parse_warnings,
             walk_info={
                 "inner_files": walk.inner_files,

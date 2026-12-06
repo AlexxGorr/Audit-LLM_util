@@ -39,8 +39,8 @@ HELP_TEXT = """\
   inbox [--new-only] [--json]                                        Файлы в папке
   inspect <file> [--show hash,header,pickle] [--search PATTERN]      Детали файла/Ручной анализ
                  [--findings] [--disasm] [--container] 
-                 [--pickle-policy P] [--json] 
-                 [--all] [--no-progress]
+                 [--pickle-policy P] [--pickle-strict-allowlist] 
+                 [--json] [--all] [--no-progress]
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -265,6 +265,7 @@ class AuditShell:
         disasm = "--disasm" in args
         container = "--container" in args
         no_progress = "--no-progress" in args
+        pickle_strict_allowlist = "--pickle-strict-allowlist" in args
         check_names = None
         search = None
         pickle_policy = None
@@ -324,6 +325,7 @@ class AuditShell:
             disasm=disasm,
             container=container,
             pickle_policy=pickle_policy,
+            pickle_strict_allowlist=pickle_strict_allowlist,
             progress=progress,
         )
         if code != 0:
