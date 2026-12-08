@@ -65,6 +65,7 @@ class ContainerWalker:
         self.budget_bytes = budget_mb * 1024 * 1024
         self.max_stream_bytes = max_stream_bytes
         self._consumed = 0  # сколько уже распаковано в текущем обходе
+        self._budget_exhausted = False  # бюджет исчерпан — обход прекращается
 
     def walk(
         self,
@@ -73,6 +74,7 @@ class ContainerWalker:
     ) -> WalkResult:
         """Обойти файл как контейнер (или как одиночный поток)."""
         self._consumed = 0
+        self._budget_exhausted = False
         result = WalkResult()
         try:
             with open(file_path, "rb") as f:
@@ -173,6 +175,8 @@ class ContainerWalker:
                 names = zf.namelist()
                 self._record_inner_files(result, names)
                 for name in names:
+                    if self._budget_exhausted:
+                        break
                     if cancel_check and cancel_check():
                         result.warnings.append({
                             "type": "cancelled", "message": "zip walk cancelled", "pos": -1,
@@ -249,6 +253,8 @@ class ContainerWalker:
                 names = tf.getnames()
                 self._record_inner_files(result, names)
                 for member in tf.getmembers():
+                    if self._budget_exhausted:
+                        break
                     if not member.isfile():
                         continue
                     if cancel_check and cancel_check():
@@ -324,8 +330,10 @@ class ContainerWalker:
 
     # ── бюджет / лимиты ────────────────────────────────────────
     def _read_budgeted(
-        self, stream: BinaryIO, result: WalkResult,
+            self, stream: BinaryIO, result: WalkResult,
     ) -> bytes | None:
+        if self._budget_exhausted:
+            return None
         try:
             data = stream.read(self.max_stream_bytes + 1)
         except Exception as e:  # noqa: BLE001
@@ -346,6 +354,7 @@ class ContainerWalker:
         self._consumed += len(data)
         if self._consumed > self.budget_bytes:
             result.truncated = True
+            self._budget_exhausted = True
             result.warnings.append({
                 "type": "budget_exceeded",
                 "message": (
