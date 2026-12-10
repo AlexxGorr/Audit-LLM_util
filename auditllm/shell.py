@@ -437,22 +437,6 @@ class AuditShell:
         )
         if code != 0:
             print(f"⚠️  audit завершился с кодом {code}")
-            print("🚨 --update-etalon с --new-only не удалит отсутствующие файлы.\n"
-                  "   Используй полный audit или добавь --allow-partial-update.")
-            return
-
-        progress = ProgressReporter(enabled=self._use_tty, use_tty=self._use_tty)
-
-        code = cmd_audit(
-            self.config, self.logger, self.key,
-            update_etalon=update_etalon,
-            no_quarantine=no_quarantine,
-            new_only=new_only,
-            allow_partial_update=allow_partial_update,
-            progress=progress,
-        )
-        if code != 0:
-            print(f"⚠️  audit завершился с кодом {code}")
 
     def _cmd_promote(self, args: list[str]) -> None:
         """promote [<file>] [--force] [--dry-run] [--json]"""
