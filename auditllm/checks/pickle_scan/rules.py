@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+from auditllm.checks.pickle_scan.taint import Taint, taint_to_severity
 
 
 Severity = Literal["critical", "major", "minor"]
@@ -169,9 +170,9 @@ class RuleEngine:
     """Применяет hard/soft правила и контекстные эвристики."""
 
     def evaluate(
-        self,
-        events: list[OpcodeEvent],
-        ctx: RuleContext,
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
     ) -> list[Finding]:
         findings: list[Finding] = []
 
@@ -184,10 +185,51 @@ class RuleEngine:
                 continue
             findings.append(self._match_module_attr(ev, ctx))
 
-        # 2. Контекстные правила (по всему потоку)
+        # 2. Taint-стоки: finding на достижении tainted-значением стока.
+        #    Дедуп по pos с уже сгенерированными module_attr/reduce_return finding'ами.
+        findings.extend(self._taint_findings(events, ctx, findings))
+
+        # 3. Контекстные правила (по всему потоку)
         findings.extend(self._contextual_rules(events, ctx))
 
         return findings
+
+    # ── taint-стоки (P0.2, S2a) ────────────────────────────────
+    _DEDUP_CODES = frozenset({
+        "hard_block", "soft_major", "soft_minor",
+        "reduce_return_hard_block", "reduce_return_soft_major",
+        "reduce_return_soft_minor",
+    })
+
+    def _taint_findings(
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
+            prior: list[Finding],
+    ) -> list[Finding]:
+        """Finding на taint-стоке (REDUCE_TAINT).
+
+        Дедуп: если на том же pos уже есть finding по имени/reduce_return,
+        taint-сток не дублируется — приоритет у более специфичного кода.
+        """
+        covered_pos = {f.pos for f in prior if f.code in self._DEDUP_CODES}
+        out: list[Finding] = []
+        for ev in events:
+            if ev.opcode != "REDUCE_TAINT" or ev.taint is None:
+                continue
+            if ev.pos in covered_pos:
+                continue
+            sev = taint_to_severity(ev.taint)
+            if ev.taint == Taint.CLEAN:
+                continue
+            out.append(Finding(
+                severity=sev,
+                code="reduce_taint",
+                message=f"tainted value reaches REDUCE (taint={ev.taint.name})",
+                pos=ev.pos,
+                inner_file=ctx.inner_file,
+            ))
+        return out
 
     # ── отдельный module.attr ──────────────────────────────────
     def _match_module_attr(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
@@ -242,6 +284,13 @@ class RuleEngine:
     # ── аномалии эмулятора ─────────────────────────────────────
     def _anomaly_to_finding(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
         anomaly = ev.anomaly or "unknown"
+        if anomaly == "taint_budget_exhausted":
+            # fail-closed: taint-анализ не завершён → major (V1a: fail в balanced)
+            return Finding(
+                severity="major", code="taint_budget_exhausted",
+                message="taint budget exhausted; result is fail-closed (unknown→major)",
+                pos=ev.pos, inner_file=ctx.inner_file,
+            )
         if anomaly == "dynamic_global":
             # критично при balanced/strict, minor при permissive
             sev: Severity = "minor" if ctx.policy == "permissive" else "critical"

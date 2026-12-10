@@ -102,6 +102,9 @@ class VerdictAggregator:
                 return "fail"
             return "warn"
         if policy == "balanced":
+            # V1a: fail-closed taint budget → fail, а не warn (иначе обесценивается)
+            if any(f.code == "taint_budget_exhausted" for f in major):
+                return "fail"
             if major or minor:
                 return "warn"
             return "warn"
