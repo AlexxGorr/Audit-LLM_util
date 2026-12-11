@@ -212,5 +212,17 @@ write("importlib_hard.pkl", (
     b"."
 ))
 
+# ── Шаг 4: taint-стоки BUILD (P1.3, P1.7) ────────────────────
+# BUILD на unknown-класс с tainted state → major (build_unknown_state).
+# Класс вне SAFE_GLOBALS (__main__._BuildState), state — dict (UNKNOWN taint
+# из NEWOBJ), BUILD(max(UNKNOWN, CLEAN)) = UNKNOWN → major.
+class _BuildState:
+    def __init__(self):
+        self.value = "echo pwned"
+    def __reduce__(self):
+        return (_BuildState, (), {"value": "echo pwned"})
+
+write("build_unknown_state.pkl", pickle.dumps(_BuildState(), protocol=4))
+
 
 print(f"written to {OUT}")

@@ -33,6 +33,7 @@ class OpcodeEvent:
     reduce_return: str | None = None
     anomaly: str | None = None  # dynamic_global / stack_underflow / multi_stream / memo_miss
     taint: Taint | None = None  # taint значения на стеке после операции (для стоков)
+    sink_kind: str | None = None  # BUILD / SETITEM / OBJ / INST — taint-сток
 
 
 @dataclass
@@ -278,7 +279,10 @@ class OpcodeEmulator:
             t_push(max_taint(*t_items))
         elif name in ("APPENDS", "SETITEMS", "ADDITEMS"):
             items = self._pop_mark(stack)
-            t_drain(len(items))
+            t_items = t_drain(len(items))
+            # P1.3: taint элементов поднимается в контейнер (верх taint-стека).
+            if not off and taint and t_items:
+                taint[-1] = max_taint(taint[-1], *t_items)
         elif name in ("TUPLE1", "TUPLE2", "TUPLE3"):
             n = {"TUPLE1": 1, "TUPLE2": 2, "TUPLE3": 3}[name]
             items = []
@@ -294,7 +298,10 @@ class OpcodeEmulator:
         elif name == "APPEND":
             if stack:
                 stack.pop()
-                t_pop()
+                val_t = t_pop()
+                # P1.3: taint значения не теряется — поднимаем taint контейнера.
+                if not off and taint:
+                    taint[-1] = max_taint(taint[-1], val_t)
         elif name == "SETITEM":
             for _ in range(2):
                 if stack:
@@ -309,6 +316,7 @@ class OpcodeEmulator:
             t_call = t_pop()
             reduce_return = self._resolve_reduce_return(callable_, args, pos, res)
             stack.append(_OBJ)
+            state["last_reduce_callable"] = callable_ if isinstance(callable_, str) else None
             t_reduce = max_taint(t_call, t_args)
             t_push(t_reduce)
             res.events.append(OpcodeEvent(
@@ -325,21 +333,34 @@ class OpcodeEmulator:
                 res.reduce_build_count += 1
             state["last_was_reduce"] = False
             if stack:
+                obj = stack[-2] if len(stack) >= 2 else None
+                # A: если объект — _OBJ после REDUCE, берём callable из state.
+                module_attr = obj if isinstance(obj, str) else state.get("last_reduce_callable")
+                state_t = t_pop()
+                t_obj = t_peek()
                 stack.pop()
-                t_pop()
+                t_sink = max_taint(t_obj, state_t)
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="BUILD",
+                    module_attr=module_attr if isinstance(module_attr, str) else None,
+                ))
         elif name == "NEWOBJ":
+            # A: класс под args; если резолвнут в full (str) — сохраняем как
+            # module_attr для BUILD-стока (P1.7).
+            cls = stack[-2] if len(stack) >= 2 else None
             for _ in range(2):
                 if stack:
                     stack.pop()
                     t_pop()
-            stack.append(_OBJ)
+            stack.append(cls if isinstance(cls, str) else _OBJ)
             t_push(Taint.UNKNOWN)
         elif name == "NEWOBJ_EX":
+            cls = stack[-3] if len(stack) >= 3 else None
             for _ in range(3):
                 if stack:
                     stack.pop()
                     t_pop()
-            stack.append(_OBJ)
+            stack.append(cls if isinstance(cls, str) else _OBJ)
             t_push(Taint.UNKNOWN)
         elif name == "OBJ":
             items = self._pop_mark(stack)

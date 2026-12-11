@@ -1,0 +1,95 @@
+"""Taint-стоки BUILD/APPEND (P1.3, P1.7)."""
+import pickle
+from pathlib import Path
+
+import pytest
+
+from auditllm.checks.pickle_check import PickleCheck
+from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEmulator
+from auditllm.checks.pickle_scan.rules import RuleContext, RuleEngine
+
+FIX = Path(__file__).parent / "fixtures" / "pickle"
+
+
+def _u(s: str) -> bytes:
+    b = s.encode("utf-8")
+    assert len(b) < 256
+    return b"\x8c" + bytes([len(b)]) + b
+
+
+def _sg(module: str, attr: str) -> bytes:
+    return _u(module) + _u(attr) + b"\x93"
+
+
+def _findings(payload: bytes, ctx: RuleContext | None = None):
+    res = OpcodeEmulator().run(payload)
+    return RuleEngine().evaluate(res.events, ctx or RuleContext())
+
+
+# ── APPEND: taint значения не теряется до BUILD ───────────────
+
+def test_append_taint_flows_to_build():
+    """APPEND tainted-значения → taint контейнера → BUILD-сток с HARD."""
+    payload = (
+        b"\x80\x04"
+        + _sg("foo", "Bar")        # UNKNOWN class (объект)
+        + b")\x81"                  # EMPTY_TUPLE + NEWOBJ → _OBJ
+        + b"]"                      # EMPTY_LIST (контейнер)
+        + _sg("os", "system")       # HARD значение
+        + b"a"                      # APPEND → taint контейнера = HARD
+        + b"b"                      # BUILD (state = контейнер)
+        + b"."
+    )
+    res = OpcodeEmulator().run(payload)
+    sinks = [e for e in res.events if e.opcode == "TAINT_SINK" and e.sink_kind == "BUILD"]
+    assert sinks, f"no BUILD sink; events={[e.opcode for e in res.events]}"
+    assert sinks[0].taint == 4  # Taint.HARD
+
+
+# ── BUILD на unknown-класс с tainted state → major ───────────
+
+def test_build_unknown_state_fixture():
+    res = PickleCheck().run(FIX / "build_unknown_state.pkl")
+    codes = {w["type"] for w in res.details.get("warnings", [])}
+    assert "build_unknown_state" in codes
+
+
+# ── BUILD с CLEAN state не даёт sink_taint ────────────────────
+
+def test_build_safe_class_no_unknown_state():
+    """BUILD на SAFE_GLOBALS-класс (collections.OrderedDict) → не build_unknown_state.
+
+    sink_taint (UNKNOWN) остаётся — это ожидаемо: класс из SAFE_GLOBALS,
+    но NEWOBJ даёт UNKNOWN-taint; P1.7 не повышает до build_unknown_state.
+    """
+    payload = (
+        b"\x80\x04"
+        + _u("collections") + _u("OrderedDict") + b"\x93"   # SAFE_GLOBALS
+        + b")\x81"                                            # NEWOBJ
+        + b"}"                                                # EMPTY_DICT (CLEAN)
+        + b"b"                                                # BUILD
+        + b"."
+    )
+    findings = _findings(payload)
+    assert not any(f.code == "build_unknown_state" for f in findings)
+    assert any(f.code == "sink_taint" for f in findings)
+
+
+# ── APPENDS: taint элементов поднимается в контейнер ────────
+
+def test_appends_taint_flows_to_build():
+    payload = (
+        b"\x80\x04"
+        + _sg("foo", "Bar")
+        + b")\x81"                  # NEWOBJ
+        + b"]"                      # EMPTY_LIST
+        + b"("                      # MARK
+        + _sg("os", "system")       # HARD
+        + b"e"                      # APPENDS (снимает до MARK, taint → контейнер)
+        + b"b"                      # BUILD
+        + b"."
+    )
+    res = OpcodeEmulator().run(payload)
+    sinks = [e for e in res.events if e.opcode == "TAINT_SINK" and e.sink_kind == "BUILD"]
+    assert sinks, f"no BUILD sink; events={[e.opcode for e in res.events]}"
+    assert sinks[0].taint == 4  # HARD

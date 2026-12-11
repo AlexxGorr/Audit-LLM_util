@@ -176,18 +176,31 @@ class RuleEngine:
     ) -> list[Finding]:
         findings: list[Finding] = []
 
+        # S2b-3: множество module_attr, реально достигших стока (REDUCE_TAINT ≥ HARD).
+        reached: frozenset[str] = frozenset(
+            ev.module_attr for ev in events
+            if ev.opcode == "REDUCE_TAINT"
+            and ev.taint is not None and ev.taint >= Taint.HARD
+            and ev.module_attr
+        )
+
         # 1. По каждому module.attr
         for ev in events:
             if ev.anomaly:
                 findings.append(self._anomaly_to_finding(ev, ctx))
                 continue
+            if ev.opcode == "REDUCE_TAINT":
+                continue  # taint-носитель, не источник finding по имени
             if not ev.module_attr and not ev.reduce_return:
                 continue
-            findings.append(self._match_module_attr(ev, ctx))
+            findings.append(self._match_module_attr(ev, ctx, reached))
 
         # 2. Taint-стоки: finding на достижении tainted-значением стока.
         #    Дедуп по pos с уже сгенерированными module_attr/reduce_return finding'ами.
         findings.extend(self._taint_findings(events, ctx, findings))
+
+        # 2b. Taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7).
+        findings.extend(self._sink_findings(events, ctx, findings))
 
         # 3. Контекстные правила (по всему потоку)
         findings.extend(self._contextual_rules(events, ctx))
@@ -231,15 +244,84 @@ class RuleEngine:
             ))
         return out
 
+    # ── taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7) ────────
+    _SINK_KINDS = frozenset({"BUILD", "SETITEM", "OBJ", "INST"})
+
+    def _sink_findings(
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
+            prior: list[Finding],
+    ) -> list[Finding]:
+        """Finding на taint-стоке (TAINT_SINK).
+
+        P1.7: BUILD на unknown-класс (не из SAFE_GLOBALS) с tainted state
+        → минимум major (build_unknown_state).
+        """
+        covered = {(f.pos, f.code) for f in prior}
+        out: list[Finding] = []
+        for ev in events:
+            if ev.opcode != "TAINT_SINK" or ev.taint is None:
+                continue
+            if ev.sink_kind not in self._SINK_KINDS:
+                continue
+            if ev.taint == Taint.CLEAN:
+                continue
+            # P1.7: BUILD на unknown-класс с tainted state → major
+            if (
+                ev.sink_kind == "BUILD"
+                and ev.module_attr is not None
+                and ev.module_attr not in SAFE_GLOBALS
+                and ev.taint >= Taint.SOFT_MINOR
+            ):
+                if (ev.pos, "build_unknown_state") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="build_unknown_state",
+                    message=(
+                        f"BUILD on unknown class {ev.module_attr} "
+                        f"with tainted state (taint={ev.taint.name})"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
+                continue
+            if (ev.pos, "sink_taint") in covered:
+                continue
+            out.append(Finding(
+                severity=taint_to_severity(ev.taint),
+                code="sink_taint",
+                message=(
+                    f"tainted value reaches {ev.sink_kind} "
+                    f"(taint={ev.taint.name})"
+                ),
+                pos=ev.pos,
+                module_attr=ev.module_attr,
+                inner_file=ctx.inner_file,
+            ))
+        return out
+
     # ── отдельный module.attr ──────────────────────────────────
-    def _match_module_attr(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
+    def _match_module_attr(
+            self, ev: OpcodeEvent, ctx: RuleContext, reached: frozenset[str],
+    ) -> Finding:
         full = ev.reduce_return or ev.module_attr or ""
         code_prefix = "reduce_return_" if ev.reduce_return else ""
         if full in HARD_BLOCK:
+            # S2b-3: critical только если global достиг стока.
+            # reduce_return_* — достиг по определению (REDUCE_RETURN).
+            # Иначе (STACK_GLOBAL/GLOBAL/INST без REDUCE) — minor.
+            is_reached = bool(code_prefix) or full in reached
             return Finding(
-                severity="critical",
+                severity="critical" if is_reached else "minor",
                 code=f"{code_prefix}hard_block" if code_prefix else "hard_block",
-                message=f"{full} ({HARD_BLOCK[full]})",
+                message=(
+                    f"{full} ({HARD_BLOCK[full]})"
+                    if is_reached else
+                    f"{full} ({HARD_BLOCK[full]}; not reached any sink)"
+                ),
                 pos=ev.pos,
                 module_attr=full,
                 inner_file=ctx.inner_file,
