@@ -186,3 +186,13 @@ def test_tuple2_taint_flows_into_reduce():
     res = _emulate(data)
     assert not any(e.opcode == "MULTI_STREAM" for e in res.events), res.events
     assert _reduce_taints(res) == [Taint.HARD]
+
+def test_mark_does_not_break_taint_sync():
+    """Протокол 0: GLOBAL + MARK + TUPLE + REDUCE → taint HARD.
+
+    Регресс: MARK не должен пушить taint (сентинел в stack, в taint-стеке
+    его нет); иначе taint-стек рассинхронизируется, и REDUCE_TAINT.taint=CLEAN.
+    """
+    data = b"cos\nsystem\n(S'echo pwned'\ntR."
+    res = _emulate(data)
+    assert _reduce_taints(res) == [Taint.HARD]

@@ -207,7 +207,8 @@ class OpcodeEmulator:
             t_push(Taint.CLEAN)
         elif name == "MARK":
             stack.append(_MARK)
-            t_push(Taint.CLEAN)
+            # MARK — сентинел в stack, в taint-стеке его нет (синхронизация
+            # через len(items) в _pop_mark/t_drain).
         elif name == "POP":
             if stack:
                 stack.pop()
@@ -242,14 +243,16 @@ class OpcodeEmulator:
                 res.events.append(OpcodeEvent(name, pos, anomaly="memo_miss"))
                 t_push(Taint.UNKNOWN)
         elif name == "GLOBAL":
-                full = self._emit_module_attr(name, arg, pos, res)
-                stack.append(_OBJ)
-                t_push(taint_of_global(full) if full else Taint.UNKNOWN)
+            full = self._emit_module_attr(name, arg, pos, res)
+            # A: кладём резолвнутый full (str), чтобы REDUCE_TAINT.module_attr
+            # видел источник и reached срабатывал для протокола 0/1.
+            stack.append(full if full else _OBJ)
+            t_push(taint_of_global(full) if full else Taint.UNKNOWN)
         elif name == "INST":
             full = self._emit_module_attr(name, arg, pos, res)
             items = self._pop_mark(stack)
             t_drain(len(items))
-            stack.append(_OBJ)
+            stack.append(full if full else _OBJ)
             t_push(taint_of_global(full) if full else Taint.UNKNOWN)
         elif name == "STACK_GLOBAL":
             if len(stack) < 2:
@@ -310,6 +313,7 @@ class OpcodeEmulator:
             t_push(t_reduce)
             res.events.append(OpcodeEvent(
                 "REDUCE_TAINT", pos, taint=t_reduce,
+                module_attr=callable_ if isinstance(callable_, str) else None,
             ))
             if reduce_return:
                 res.events.append(OpcodeEvent(
