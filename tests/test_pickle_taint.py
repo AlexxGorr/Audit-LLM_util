@@ -196,3 +196,20 @@ def test_mark_does_not_break_taint_sync():
     data = b"cos\nsystem\n(S'echo pwned'\ntR."
     res = _emulate(data)
     assert _reduce_taints(res) == [Taint.HARD]
+
+def test_taint_budget_context_override(tmp_path):
+    """context['pickle_taint_budget_ops'] переопределяет TAINT_BUDGET_OPS."""
+    from auditllm.checks.pickle_check import PickleCheck
+
+    payload = (
+        b"\x80\x04"
+        b"\x8c\x02os" b"\x8c\x06system" b"\x93"   # STACK_GLOBAL
+        b"\x30"                                    # POP
+        b"\x8c\x01x" b"\x85" b"R"                 # REDUCE
+        b"."
+    )
+    p = tmp_path / "x.pkl"
+    p.write_bytes(payload)
+    r = PickleCheck().run(p, context={"pickle_taint_budget_ops": 3})
+    codes = {w.get("type") for w in r.details.get("warnings", [])}
+    assert "taint_budget_exhausted" in codes

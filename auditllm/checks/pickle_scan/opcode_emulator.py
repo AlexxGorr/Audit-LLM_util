@@ -109,7 +109,17 @@ _REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
 class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
-    TAINT_BUDGET_OPS = 10000
+    TAINT_BUDGET_OPS = 10000  # default; override via __init__
+
+    def __init__(self, taint_budget_ops: int | None = None) -> None:
+        if (
+            taint_budget_ops is not None
+            and isinstance(taint_budget_ops, int)
+            and taint_budget_ops > 0
+        ):
+            self.taint_budget_ops = taint_budget_ops
+        else:
+            self.taint_budget_ops = self.TAINT_BUDGET_OPS
 
     def run(self, data: bytes, truncated: bool = False) -> EmulatorResult:
         res = EmulatorResult(truncated=truncated)
@@ -145,7 +155,7 @@ class OpcodeEmulator:
             for opcode, arg, pos in pickletools.genops(io.BytesIO(data[offset:])):
                 abs_pos = offset + pos
                 ops_seen += 1
-                if ops_seen > self.TAINT_BUDGET_OPS:
+                if ops_seen > self.taint_budget_ops:
                     state["taint_budget_exhausted"] = True
                 self._record(res, opcode.name, arg, abs_pos)
                 self._process(

@@ -28,7 +28,6 @@ class PickleCheck(Check):
     DEFAULT_POLICY = "balanced"
 
     def __init__(self) -> None:
-        self._emulator = OpcodeEmulator()
         self._rules = RuleEngine()
         self._verdict = VerdictAggregator()
 
@@ -50,6 +49,9 @@ class PickleCheck(Check):
         budget_mb = int(ctx.get("pickle_unpack_budget_mb", 200))
         policy = ctx.get("pickle_policy", self.DEFAULT_POLICY)
         strict_allowlist = bool(ctx.get("pickle_strict_allowlist", False))
+        taint_budget_ops = ctx.get(
+            "pickle_taint_budget_ops", OpcodeEmulator.TAINT_BUDGET_OPS,
+        )
 
         walker = ContainerWalker(
             max_depth=max_depth,
@@ -95,13 +97,15 @@ class PickleCheck(Check):
         disassembly: list[dict] = []
         containers: list[dict] = []
 
+        emulator = OpcodeEmulator(taint_budget_ops=taint_budget_ops)
+
         for ref in walk.streams:
             if cancel_check and cancel_check():
                 parse_warnings.append({
                     "type": "cancelled", "message": "scan cancelled", "pos": -1,
                 })
                 break
-            emu = self._emulator.run(ref.data, truncated=False)
+            emu = emulator.run(ref.data, truncated=False)
             reduce_total += emu.reduce_count
             stream_total += emu.stream_count
             containers.append({
