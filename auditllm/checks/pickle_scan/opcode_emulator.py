@@ -252,9 +252,16 @@ class OpcodeEmulator:
         elif name == "INST":
             full = self._emit_module_attr(name, arg, pos, res)
             items = self._pop_mark(stack)
-            t_drain(len(items))
+            t_items = t_drain(len(items))
+            t_cls = taint_of_global(full) if full else Taint.UNKNOWN
+            t_sink = max_taint(t_cls, *t_items) if t_items else t_cls
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="INST",
+                    module_attr=full,
+                ))
             stack.append(full if full else _OBJ)
-            t_push(taint_of_global(full) if full else Taint.UNKNOWN)
+            t_push(t_cls)
         elif name == "STACK_GLOBAL":
             if len(stack) < 2:
                 res.events.append(OpcodeEvent(name, pos, anomaly="stack_underflow"))
@@ -303,10 +310,17 @@ class OpcodeEmulator:
                 if not off and taint:
                     taint[-1] = max_taint(taint[-1], val_t)
         elif name == "SETITEM":
+            # P1.3: tainted-ключ/значение → SETITEM-сток.
+            t_val = t_pop()
+            t_key = t_pop()
             for _ in range(2):
                 if stack:
                     stack.pop()
-                    t_pop()
+            t_sink = max_taint(t_key, t_val)
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="SETITEM",
+                ))
         elif name == "REDUCE":
             res.reduce_count += 1
             state["last_was_reduce"] = True
@@ -364,10 +378,17 @@ class OpcodeEmulator:
             t_push(Taint.UNKNOWN)
         elif name == "OBJ":
             items = self._pop_mark(stack)
-            t_drain(len(items))
+            t_items = t_drain(len(items))
+            cls = stack[-1] if stack else None
+            t_cls = t_pop() if stack else Taint.CLEAN
             if stack:
                 stack.pop()  # class
-                t_pop()
+            t_sink = max_taint(t_cls, *t_items) if t_items else t_cls
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="OBJ",
+                    module_attr=cls if isinstance(cls, str) else None,
+                ))
             stack.append(_OBJ)
             t_push(Taint.UNKNOWN)
         elif name == "READONLY_BUFFER":

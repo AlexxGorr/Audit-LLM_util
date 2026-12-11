@@ -225,4 +225,24 @@ class _BuildState:
 write("build_unknown_state.pkl", pickle.dumps(_BuildState(), protocol=4))
 
 
+# ── Шаг 4b: taint-стоки SETITEM/OBJ (P1.3) ───────────────────
+# SETITEM с tainted-значением (key CLEAN, value HARD) → сток.
+write("setitem_tainted_value.pkl", (
+    b"\x80\x04"
+    b"}"                                       # EMPTY_DICT
+    b"\x8c\x01k"                               # SHORT_BINUNICODE 'k'
+    b"\x8c\x02os" b"\x8c\x06system" b"\x93"   # STACK_GLOBAL os.system (HARD)
+    b"s"                                       # SETITEM
+    b"."
+))
+
+# OBJ (протокол 0): MARK + args + class → сток (taint от class/args).
+write("obj_tainted_args.pkl", (
+    b"(cos\nsystem\n"                          # MARK + GLOBAL os.system (HARD)
+    b"S'echo pwned'\n"                         # STRING (CLEAN arg)
+    b"o"                                       # OBJ
+    b"."
+))
+
+
 print(f"written to {OUT}")

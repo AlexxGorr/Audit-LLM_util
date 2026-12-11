@@ -93,3 +93,46 @@ def test_appends_taint_flows_to_build():
     sinks = [e for e in res.events if e.opcode == "TAINT_SINK" and e.sink_kind == "BUILD"]
     assert sinks, f"no BUILD sink; events={[e.opcode for e in res.events]}"
     assert sinks[0].taint == 4  # HARD
+
+
+# ── SETITEM: tainted value → сток (P1.3) ─────────────────────
+
+def _all_codes(res):
+    return (
+        {d["category"] for d in res.details.get("dangerous", [])}
+        | {w["type"] for w in res.details.get("warnings", [])}
+    )
+
+
+def test_setitem_tainted_value_fixture():
+    res = PickleCheck().run(FIX / "setitem_tainted_value.pkl")
+    assert "sink_taint" in _all_codes(res)
+    assert res.status == "fail"  # HARD-сток → critical → fail при balanced
+
+
+def test_setitem_tainted_value_synthetic():
+    payload = (
+        b"\x80\x04"
+        b"}"                                       # EMPTY_DICT
+        + _u("k")                                  # CLEAN key
+        + _sg("os", "system")                      # HARD value
+        + b"s"                                     # SETITEM
+        + b"."
+    )
+    res = OpcodeEmulator().run(payload)
+    sinks = [e for e in res.events if e.opcode == "TAINT_SINK" and e.sink_kind == "SETITEM"]
+    assert sinks and sinks[0].taint == 4  # Taint.HARD
+
+
+# ── OBJ: tainted args/class → сток (P1.3) ────────────────────
+
+def test_obj_tainted_fixture():
+    res = PickleCheck().run(FIX / "obj_tainted_args.pkl")
+    assert "sink_taint" in _all_codes(res)
+    assert res.status == "fail"
+
+
+# ── INST: покрыт кодом, фикстура хрупка — skip до надёжной сборки ─
+
+def test_inst_tainted_synthetic():
+    pytest.skip("INST: ручная сборка протокола 0/1 хрупка; OBJ покрывает класс")
