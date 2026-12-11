@@ -464,19 +464,11 @@ class RuleEngine:
             ))
 
 
-        # R4: multi_stream + STACK_GLOBAL (во втором потоке) → critical
-        # Эмулятор помечает MULTI_STREAM аномалией; проверяем, что после неё есть STACK_GLOBAL
-        multi_idx = [i for i, e in enumerate(events) if e.opcode == "MULTI_STREAM"]
-        for i in multi_idx:
-            if any(e.opcode == "STACK_GLOBAL" for e in events[i + 1:]):
-                out.append(Finding(
-                    severity="critical",
-                    code="multi_stream_global",
-                    message="STACK_GLOBAL in second pickle stream",
-                    pos=events[i].pos, inner_file=ctx.inner_file,
-                ))
-                break
-
+        # P1.6: multi_stream_global удалён. Severity файла = max по потокам
+        # (агрегация в VerdictAggregator: findings собираются по всем events,
+        # critical в любом потоке → fail). Отдельное правило дублировало
+        # reduce_taint/hard_block во втором потоке и давало ложный critical
+        # при легитимном multi-stream без опасного стока.
         return out
 
 
