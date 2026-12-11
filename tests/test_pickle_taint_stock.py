@@ -21,7 +21,13 @@ def _sg(module: str, attr: str) -> bytes:
 
 def _findings(payload: bytes, ctx: RuleContext | None = None):
     res = OpcodeEmulator().run(payload)
-    return RuleEngine().evaluate(res.events, ctx or RuleContext())
+    if ctx is None:
+        ctx = RuleContext(
+            reduce_count=res.reduce_count,
+            reduce_build_count=res.reduce_build_count,
+            stream_count=res.stream_count,
+        )
+    return RuleEngine().evaluate(res.events, ctx)
 
 
 # ── REDUCE на HARD-callable с чистыми аргументами → critical ───
@@ -114,3 +120,24 @@ def test_taint_budget_fail_closed_balanced(tmp_path: Path, monkeypatch):
     codes = {w.get("category") for w in r.details.get("warnings", [])}
     assert "taint_budget_exhausted" in codes
     assert r.status == "fail"
+
+# ── S2b-3: os.system за POP → не critical (ТЗ) ────────────────
+
+def test_os_system_behind_pop_not_critical():
+    """ТЗ: os.system снят POP до REDUCE → hard_block minor, не critical.
+
+    ВАЖНО: _findings пробрасывает reduce_count — иначе R1 (reduce_chain)
+    отключён (reduce_count=0) и тест ложно-зелёный.
+    """
+    payload = (
+        b"\x80\x04"
+        b"\x8c\x02os" b"\x8c\x06system" b"\x93"   # STACK_GLOBAL os.system
+        b"\x30"                                    # POP (не достигает стока)
+        b"\x8c\x01x" b"\x85" b"R"                 # clean REDUCE
+        b"."
+    )
+    findings = _findings(payload)
+    hb = [f for f in findings if f.code == "hard_block"]
+    assert hb, "hard_block finding must exist (name seen)"
+    assert all(f.severity == "minor" for f in hb)
+    assert not any(f.severity == "critical" for f in findings), findings

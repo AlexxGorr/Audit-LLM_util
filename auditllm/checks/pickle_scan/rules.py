@@ -422,19 +422,28 @@ class RuleEngine:
         # Не добавляет critical сам по себе — иначе легитимный numpy.array даёт fail.
         has_stack_global = any(e.opcode == "STACK_GLOBAL" for e in events)
         if has_stack_global and ctx.reduce_count > 0:
+            # S2b-3: reduce_chain только если hard-global реально достиг стока
+            # (REDUCE_TAINT >= HARD). Иначе os.system за POP давал ложный critical.
+            reached: frozenset[str] = frozenset(
+                e.module_attr for e in events
+                if e.opcode == "REDUCE_TAINT"
+                and e.taint is not None and e.taint >= Taint.HARD
+                and e.module_attr
+            )
             hard_attrs = [
                 e.module_attr for e in events
                 if e.module_attr and e.module_attr in HARD_BLOCK
             ]
+            hard_reached = [a for a in hard_attrs if a in reached]
             soft_attrs = [
                 e.module_attr for e in events
                 if e.module_attr and e.module_attr.split(".")[0] in SOFT_MODULES_MAJOR
             ]
-            if hard_attrs:
+            if hard_reached:
                 out.append(Finding(
                     severity="critical",
                     code="reduce_chain",
-                    message=f"REDUCE on hard-blocked global: {hard_attrs[0]}",
+                    message=f"REDUCE on hard-blocked global: {hard_reached[0]}",
                     pos=-1, inner_file=ctx.inner_file,
                 ))
             elif soft_attrs:
