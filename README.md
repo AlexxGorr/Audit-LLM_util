@@ -157,7 +157,55 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
 ```
 
 **Ручной анализ:** `--search PATTERN` — поиск по `header.metadata` и `pickle.disassembly`.  
-**Режимы вывода pickle:** `--findings` (только findings), `--disasm` (весь поток опкодов), `--container` (дерево контейнеров). Взаимоисключающие с `--json` и между собой.  
+**Режимы вывода pickle:** `--findings` (только findings), `--disasm` (весь поток опкодов), `--container` (дерево контейнеров). Взаимоисключающие с `--json` и между собой.
+#### Ручная проверка pickle: что искать
+
+`inspect` уже прогнал опкоды и сформировал `dangerous[]` (critical) и `warnings[]` (major/minor). Ручная проверка **не** заменяет `inspect`, но помогает **перепроверить** подозрительный файл (недоверенный источник, «fine-tuned» от третьего лица).
+
+**Путь в shell:** `inspect <path>` понимает относительный путь **от текущей директории** (cwd), **не** от `models_dir`. В `auditllm shell` используй абсолютный путь или путь от cwd; `inspect --all` — все файлы из `models_dir`.
+
+**Порядок:**
+
+1. **`dangerous[]` — смотреть первым.** Если пуст — RCE-гаджетов **не найдено** (но `inspect` — **не** sandbox, см. «Что НЕ покрывает»). Если **не** пуст — категории:
+   - `hard_block` / `reduce_return_hard_block` — `os.system`/`eval`/`subprocess`/... **достигли** стока;
+   - `reduce_taint` — tainted-значение (в т.ч. `HARD`) достигло `REDUCE`;
+   - `sink_taint` — tainted-значение достигло `BUILD`/`SETITEM`/`OBJ`/`INST`;
+   - `build_unknown_state` — `BUILD` на класс вне `SAFE_GLOBALS` с tainted state;
+   - `reduce_chain` / `reduce_chain_soft` — `REDUCE` на hard/soft-global (только если **достиг** стока);
+   - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке (обфускация).
+
+2. **`warnings[]` — отфильтровать шум.** Для легитимных torch-моделей **ожидаемы**:
+   - `soft_major` — `torch.*`/`numpy.*`/`subprocess.*` (модуль опасен, но **вызов** легитимен: `_rebuild_tensor_v2`, `HalfStorage`);
+   - `many_reduces` — 100+ `REDUCE` (норма для state_dict с сотнями тензоров);
+   - `unknown_import` — `collections.OrderedDict` и т.п. (minor, не в allowlist);
+   - `truncated_stream` / `budget_exceeded` — **защита** (файл > 50 MB stream / > 200 MB unpack), **не** «баг»;
+   - `memo_miss` — `BINGET` неизвестного слота (возможна обфускация, но часто — артефакт truncation).
+
+3. **`inspect --disasm` — точечный grep по опасным global.** Точный вариант (с `\b` и `grep -v`, иначе сотни ложных строк):
+
+   ```zsh
+   auditllm inspect /abs/path/model.pth --disasm \
+     | grep -Ei "(\b(os|posix|nt|subprocess)\b|builtins\.(eval|exec|__import__)|importlib|ctypes|socket|shutil|pty)" \
+     | grep -v "torch\|collections" \
+     || echo "no suspicious globals"
+   ```
+
+   `no suspicious globals` — RCE-гаджетов по именам **нет**. Иначе — смотреть `pos` и контекст (`REDUCE` рядом? `POP` до стока?).
+
+4. **`inspect --disasm` — `__main__` и `_load_from_bytes`.** Отдельно опасны:
+   - `GLOBAL '__main__ ...'` — класс из `__main__` (потенциальный `__setstate__` с побочными эффектами);
+   - `torch.storage._load_from_bytes` — **вложенный** `torch.load` без `weights_only`.
+
+   ```zsh
+   auditllm inspect /abs/path/model.pth --disasm | grep -E "(__main__|_load_from_bytes)"
+   ```
+
+5. **`inspect --findings`** — структурированный список (code/severity/module/pos) **без** полного disasm. Удобно для **быстрой** триажи.
+
+6. **`inspect --container`** — дерево вложенности (`outer.zip!inner.zip!data.pkl`). Если `data.pkl` **не** в корне — проверить **все** уровни (`--disasm` показывает `inner_file`).
+
+**Чего НЕ делать:** не загружать файл в Python/torch, пока `dangerous[]` не пуст и `--disasm`-grep не пуст — это **не** sandbox.
+
 **GGUF metadata:** architecture, context_length, embedding_length, block_count, quantization, license, rope.freq_base, head_count_kv и др.
 
 ### `promote` — из state в эталон (без сканирования)
@@ -301,7 +349,7 @@ Finding формируется **не** по факту присутствия �
 
 **Как читать `details`:**
 - `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`
-- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream` / `budget_exceeded` / `taint_budget_exhausted`
+- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream` / `budget_exceeded` / `taint_budget_exhausted`; **что искать** — см. «Ручная проверка pickle: что искать» выше
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
