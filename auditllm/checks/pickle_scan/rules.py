@@ -232,11 +232,13 @@ class RuleEngine:
                 continue
             if ev.pos in covered_pos:
                 continue
-            sev = taint_to_severity(ev.taint)
-            if ev.taint == Taint.CLEAN:
+            # Только HARD: SOFT_MAJOR/UNKNOWN уже покрыты soft_major/unknown_import
+            # от module_attr. Иначе легитимные torch.*/OrderedDict дают сотни
+            # reduce_taint major (шум на реальных моделях).
+            if ev.taint != Taint.HARD:
                 continue
             out.append(Finding(
-                severity=sev,
+                severity="critical",
                 code="reduce_taint",
                 message=f"tainted value reaches REDUCE (taint={ev.taint.name})",
                 pos=ev.pos,
