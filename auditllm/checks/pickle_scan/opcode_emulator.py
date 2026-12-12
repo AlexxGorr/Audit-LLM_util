@@ -109,7 +109,7 @@ _REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
 class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
-    TAINT_BUDGET_OPS = 10000  # default; override via __init__
+    TAINT_BUDGET_OPS = 50000  # default; override via __init__
 
     def __init__(self, taint_budget_ops: int | None = None) -> None:
         if (

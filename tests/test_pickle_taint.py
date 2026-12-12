@@ -213,3 +213,8 @@ def test_taint_budget_context_override(tmp_path):
     r = PickleCheck().run(p, context={"pickle_taint_budget_ops": 3})
     codes = {w.get("type") for w in r.details.get("warnings", [])}
     assert "taint_budget_exhausted" in codes
+
+
+def test_taint_budget_default_50000():
+    """Дефолт TAINT_BUDGET_OPS = 50000 (torch-модели: 1000+ REDUCE)."""
+    assert OpcodeEmulator.TAINT_BUDGET_OPS == 50000

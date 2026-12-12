@@ -86,7 +86,12 @@ def test_reduce_taint_dedup_with_reduce_return():
 
 # ── REDUCE на clean callable + clean args → нет finding ────────
 
-def test_reduce_taint_clean_no_finding():
+def test_reduce_taint_unknown_not_emitted():
+    """UNKNOWN callable (json.loads) + CLEAN args → НЕ reduce_taint.
+
+    После fix: reduce_taint только HARD; UNKNOWN покрыт unknown_import
+    от module_attr (minor), без дублирования в reduce_taint.
+    """
     payload = (
         b"\x80\x04"
         + _u("json") + _u("loads") + b"\x93"   # UNKNOWN callable
@@ -96,10 +101,8 @@ def test_reduce_taint_clean_no_finding():
         + b"."
     )
     findings = _findings(payload)
-    # UNKNOWN callable → severity major (не critical), finding есть
-    taint_f = [f for f in findings if f.code == "reduce_taint"]
-    assert len(taint_f) == 1
-    assert taint_f[0].severity == "major"
+    assert not any(f.code == "reduce_taint" for f in findings)
+    assert any(f.code == "unknown_import" for f in findings)
 
 
 # ── taint_budget_exhausted: major + fail в balanced (V1a) ──────
@@ -141,3 +144,38 @@ def test_os_system_behind_pop_not_critical():
     assert hb, "hard_block finding must exist (name seen)"
     assert all(f.severity == "minor" for f in hb)
     assert not any(f.severity == "critical" for f in findings), findings
+
+
+def test_reduce_taint_soft_major_not_emitted():
+    """SOFT_MAJOR callable (torch.Tensor) + CLEAN args → НЕ reduce_taint.
+
+    Закрывает шум на легитимных torch-моделях: soft_major покрыт
+    отдельным finding'ом (major, warn), reduce_taint не дублирует.
+    """
+    payload = (
+        b"\x80\x04"
+        + _u("torch") + _u("Tensor") + b"\x93"   # SOFT_MAJOR callable
+        + _u("x")                                 # CLEAN
+        + b"\x85"
+        + b"R"
+        + b"."
+    )
+    findings = _findings(payload)
+    assert not any(f.code == "reduce_taint" for f in findings)
+    assert any(f.code == "soft_major" for f in findings)
+
+
+def test_reduce_taint_hard_still_emitted():
+    """HARD callable (os.system) + CLEAN args → reduce_taint critical (регресс)."""
+    payload = (
+        b"\x80\x04"
+        + _u("os") + _u("system") + b"\x93"      # HARD
+        + _u("echo hi")                            # CLEAN
+        + b"\x85"
+        + b"R"
+        + b"."
+    )
+    findings = _findings(payload)
+    taint_f = [f for f in findings if f.code == "reduce_taint"]
+    assert len(taint_f) == 1
+    assert taint_f[0].severity == "critical"
