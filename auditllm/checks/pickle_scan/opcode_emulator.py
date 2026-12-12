@@ -10,6 +10,8 @@ import pickletools
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from auditllm.checks.pickle_scan.taint import Taint, max_taint, taint_of_global
+
 
 class _Mark:
     __slots__ = ()
@@ -30,6 +32,8 @@ class OpcodeEvent:
     module_attr: str | None = None
     reduce_return: str | None = None
     anomaly: str | None = None  # dynamic_global / stack_underflow / multi_stream / memo_miss
+    taint: Taint | None = None  # taint значения на стеке после операции (для стоков)
+    sink_kind: str | None = None  # BUILD / SETITEM / OBJ / INST — taint-сток
 
 
 @dataclass
@@ -41,6 +45,7 @@ class EmulatorResult:
     disassembly: list[dict] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
     truncated: bool = False
+    taint_budget_exhausted: bool = False
 
 
 _STR_OPCODES = frozenset({
@@ -104,6 +109,17 @@ _REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
 class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
+    TAINT_BUDGET_OPS = 10000  # default; override via __init__
+
+    def __init__(self, taint_budget_ops: int | None = None) -> None:
+        if (
+            taint_budget_ops is not None
+            and isinstance(taint_budget_ops, int)
+            and taint_budget_ops > 0
+        ):
+            self.taint_budget_ops = taint_budget_ops
+        else:
+            self.taint_budget_ops = self.TAINT_BUDGET_OPS
 
     def run(self, data: bytes, truncated: bool = False) -> EmulatorResult:
         res = EmulatorResult(truncated=truncated)
@@ -125,14 +141,27 @@ class OpcodeEmulator:
     # ── один поток ──────────────────────────────────────────────
     def _run_one(self, data: bytes, offset: int, res: EmulatorResult) -> int | None:
         stack: list[Any] = []
+        taint: list[Taint] = []
         memo: dict[int, Any] = {}
-        state: dict[str, bool] = {"last_was_reduce": False}
+        taint_memo: dict[int, tuple[Taint, int]] = {}
+        memo_gen: dict[int, int] = {}
+        ops_seen = 0
+        state: dict[str, Any] = {
+            "last_was_reduce": False,
+            "taint_budget_exhausted": False,
+        }
         stop_pos: int | None = None
         try:
             for opcode, arg, pos in pickletools.genops(io.BytesIO(data[offset:])):
                 abs_pos = offset + pos
+                ops_seen += 1
+                if ops_seen > self.taint_budget_ops:
+                    state["taint_budget_exhausted"] = True
                 self._record(res, opcode.name, arg, abs_pos)
-                self._process(opcode.name, arg, abs_pos, stack, memo, res, state)
+                self._process(
+                    opcode.name, arg, abs_pos, stack, taint,
+                    memo, taint_memo, memo_gen, res, state,
+                )
                 if opcode.name not in ("REDUCE", "BUILD"):
                     state["last_was_reduce"] = False
                 if opcode.name == "STOP":
@@ -141,6 +170,12 @@ class OpcodeEmulator:
         except Exception as e:  # noqa: BLE001 — любой сбой парсинга = сигнал
             res.parse_errors.append(f"at {offset}: {e}")
             return None
+        if state["taint_budget_exhausted"]:
+            res.taint_budget_exhausted = True
+            res.events.append(OpcodeEvent(
+                "TAINT_BUDGET", stop_pos or offset,
+                anomaly="taint_budget_exhausted",
+            ))
         return stop_pos
 
     # ── дизассемблер ────────────────────────────────────────────
@@ -151,110 +186,227 @@ class OpcodeEmulator:
         res.disassembly.append({"pos": pos, "opcode": name, "arg": arg_repr[:80]})
 
     # ── семантика опкодов ───────────────────────────────────────
-    def _process(self, name, arg, pos, stack: list, memo: dict, res: EmulatorResult,
-                 state: dict[str, bool]) -> None:
+    def _process(self, name, arg, pos, stack: list, taint: list,
+                 memo: dict, taint_memo: dict, memo_gen: dict,
+                 res: EmulatorResult, state: dict) -> None:
+        off = state["taint_budget_exhausted"]
+
+        def t_push(t: Taint) -> None:
+            if not off:
+                taint.append(t)
+
+        def t_pop() -> Taint:
+            if not off and taint:
+                return taint.pop()
+            return Taint.CLEAN
+
+        def t_peek() -> Taint:
+            if not off and taint:
+                return taint[-1]
+            return Taint.CLEAN
+
+        def t_drain(n: int) -> list[Taint]:
+            if off or n <= 0:
+                return []
+            return [taint.pop() for _ in range(min(n, len(taint)))]
+
         if name in _STR_OPCODES and isinstance(arg, str):
             stack.append(arg)
+            t_push(Taint.CLEAN)
         elif name in _PUSH_OBJ:
             stack.append(_OBJ)
+            t_push(Taint.CLEAN)
         elif name == "MARK":
             stack.append(_MARK)
+            # MARK — сентинел в stack, в taint-стеке его нет (синхронизация
+            # через len(items) в _pop_mark/t_drain).
         elif name == "POP":
             if stack:
                 stack.pop()
+                t_pop()
         elif name == "POP_MARK":
-            self._pop_mark(stack)
+            items = self._pop_mark(stack)
+            t_drain(len(items))
         elif name == "DUP":
             if stack:
                 stack.append(stack[-1])
+                t_push(t_peek())
         elif name in ("PUT", "BINPUT", "LONG_BINPUT"):
             if stack and isinstance(arg, int):
                 memo[arg] = stack[-1]
+                if not off:
+                    memo_gen[arg] = memo_gen.get(arg, 0) + 1
+                    taint_memo[arg] = (t_peek(), memo_gen[arg])
         elif name == "MEMOIZE":
             if stack:
-                memo[len(memo)] = stack[-1]
+                key = len(memo)
+                memo[key] = stack[-1]
+                if not off:
+                    memo_gen[key] = memo_gen.get(key, 0) + 1
+                    taint_memo[key] = (t_peek(), memo_gen[key])
         elif name in ("GET", "BINGET", "LONG_BINGET"):
             if isinstance(arg, int) and arg in memo:
                 stack.append(memo[arg])
+                if not off:
+                    cell = taint_memo.get(arg)
+                    t_push(cell[0] if cell else Taint.UNKNOWN)
             else:
                 res.events.append(OpcodeEvent(name, pos, anomaly="memo_miss"))
+                t_push(Taint.UNKNOWN)
         elif name == "GLOBAL":
-            self._emit_module_attr(name, arg, pos, res)
-            stack.append(_OBJ)
+            full = self._emit_module_attr(name, arg, pos, res)
+            # A: кладём резолвнутый full (str), чтобы REDUCE_TAINT.module_attr
+            # видел источник и reached срабатывал для протокола 0/1.
+            stack.append(full if full else _OBJ)
+            t_push(taint_of_global(full) if full else Taint.UNKNOWN)
         elif name == "INST":
-            self._emit_module_attr(name, arg, pos, res)
-            self._pop_mark(stack)
-            stack.append(_OBJ)
+            full = self._emit_module_attr(name, arg, pos, res)
+            items = self._pop_mark(stack)
+            t_items = t_drain(len(items))
+            t_cls = taint_of_global(full) if full else Taint.UNKNOWN
+            t_sink = max_taint(t_cls, *t_items) if t_items else t_cls
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="INST",
+                    module_attr=full,
+                ))
+            stack.append(full if full else _OBJ)
+            t_push(t_cls)
         elif name == "STACK_GLOBAL":
             if len(stack) < 2:
                 res.events.append(OpcodeEvent(name, pos, anomaly="stack_underflow"))
                 return
             attr = stack.pop()
             module = stack.pop()
+            t_pop()
+            t_pop()
             if not isinstance(module, str) or not isinstance(attr, str):
                 res.events.append(OpcodeEvent(name, pos, anomaly="dynamic_global"))
                 stack.append(_OBJ)
+                t_push(Taint.UNKNOWN)
             else:
                 full = f"{module}.{attr}"
                 res.events.append(OpcodeEvent(name, pos, module_attr=full))
                 stack.append(full)
+                t_push(taint_of_global(full))
         elif name in ("TUPLE", "LIST", "DICT", "SET", "FROZENSET"):
-            self._pop_mark(stack)
+            items = self._pop_mark(stack)
+            t_items = t_drain(len(items))
             stack.append(_OBJ)
+            t_push(max_taint(*t_items))
         elif name in ("APPENDS", "SETITEMS", "ADDITEMS"):
-            self._pop_mark(stack)
+            items = self._pop_mark(stack)
+            t_items = t_drain(len(items))
+            # P1.3: taint элементов поднимается в контейнер (верх taint-стека).
+            if not off and taint and t_items:
+                taint[-1] = max_taint(taint[-1], *t_items)
         elif name in ("TUPLE1", "TUPLE2", "TUPLE3"):
             n = {"TUPLE1": 1, "TUPLE2": 2, "TUPLE3": 3}[name]
             items = []
+            t_items = []
             for _ in range(n):
                 if stack:
                     items.append(stack.pop())
+                    t_items.append(t_pop())
             items.reverse()
+            t_items.reverse()
             stack.append(tuple(items))
+            t_push(max_taint(*t_items))
         elif name == "APPEND":
             if stack:
                 stack.pop()
+                val_t = t_pop()
+                # P1.3: taint значения не теряется — поднимаем taint контейнера.
+                if not off and taint:
+                    taint[-1] = max_taint(taint[-1], val_t)
         elif name == "SETITEM":
+            # P1.3: tainted-ключ/значение → SETITEM-сток.
+            t_val = t_pop()
+            t_key = t_pop()
             for _ in range(2):
                 if stack:
                     stack.pop()
+            t_sink = max_taint(t_key, t_val)
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="SETITEM",
+                ))
         elif name == "REDUCE":
             res.reduce_count += 1
             state["last_was_reduce"] = True
             args = stack.pop() if stack else None
+            t_args = t_pop()
             callable_ = stack.pop() if stack else None
+            t_call = t_pop()
             reduce_return = self._resolve_reduce_return(callable_, args, pos, res)
             stack.append(_OBJ)
+            state["last_reduce_callable"] = callable_ if isinstance(callable_, str) else None
+            t_reduce = max_taint(t_call, t_args)
+            t_push(t_reduce)
+            res.events.append(OpcodeEvent(
+                "REDUCE_TAINT", pos, taint=t_reduce,
+                module_attr=callable_ if isinstance(callable_, str) else None,
+            ))
             if reduce_return:
-                # дополнительное событие, чтобы RuleEngine увидел результат
                 res.events.append(OpcodeEvent(
                     "REDUCE_RETURN", pos, reduce_return=reduce_return,
+                    taint=t_reduce,
                 ))
         elif name == "BUILD":
             if state.get("last_was_reduce"):
                 res.reduce_build_count += 1
             state["last_was_reduce"] = False
             if stack:
+                obj = stack[-2] if len(stack) >= 2 else None
+                # A: если объект — _OBJ после REDUCE, берём callable из state.
+                module_attr = obj if isinstance(obj, str) else state.get("last_reduce_callable")
+                state_t = t_pop()
+                t_obj = t_peek()
                 stack.pop()
+                t_sink = max_taint(t_obj, state_t)
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="BUILD",
+                    module_attr=module_attr if isinstance(module_attr, str) else None,
+                ))
         elif name == "NEWOBJ":
+            # A: класс под args; если резолвнут в full (str) — сохраняем как
+            # module_attr для BUILD-стока (P1.7).
+            cls = stack[-2] if len(stack) >= 2 else None
             for _ in range(2):
                 if stack:
                     stack.pop()
-            stack.append(_OBJ)
+                    t_pop()
+            stack.append(cls if isinstance(cls, str) else _OBJ)
+            t_push(Taint.UNKNOWN)
         elif name == "NEWOBJ_EX":
+            cls = stack[-3] if len(stack) >= 3 else None
             for _ in range(3):
                 if stack:
                     stack.pop()
-            stack.append(_OBJ)
+                    t_pop()
+            stack.append(cls if isinstance(cls, str) else _OBJ)
+            t_push(Taint.UNKNOWN)
         elif name == "OBJ":
-            self._pop_mark(stack)
+            items = self._pop_mark(stack)
+            t_items = t_drain(len(items))
+            cls = stack[-1] if stack else None
+            t_cls = t_pop() if stack else Taint.CLEAN
             if stack:
                 stack.pop()  # class
+            t_sink = max_taint(t_cls, *t_items) if t_items else t_cls
+            if t_sink != Taint.CLEAN:
+                res.events.append(OpcodeEvent(
+                    "TAINT_SINK", pos, taint=t_sink, sink_kind="OBJ",
+                    module_attr=cls if isinstance(cls, str) else None,
+                ))
             stack.append(_OBJ)
+            t_push(Taint.UNKNOWN)
         elif name == "READONLY_BUFFER":
             if stack:
                 stack.pop()
+                t_pop()
             stack.append(_OBJ)
+            t_push(Taint.CLEAN)
         # PROTO / FRAME / STOP — без изменений стека
 
     def _resolve_reduce_return(
@@ -277,7 +429,8 @@ class OpcodeEmulator:
             return None
 
 
-    def _emit_module_attr(self, name: str, arg: Any, pos: int, res: EmulatorResult) -> None:
+    def _emit_module_attr(self, name: str, arg: Any, pos: int,
+                          res: EmulatorResult) -> str | None:
         if isinstance(arg, tuple) and len(arg) == 2:
             module, attr = arg
         elif isinstance(arg, str):
@@ -285,11 +438,13 @@ class OpcodeEmulator:
             attr = attr.strip()
         else:
             res.events.append(OpcodeEvent(name, pos, anomaly="bad_global_arg"))
-            return
+            return None
         if module and attr:
-            res.events.append(OpcodeEvent(name, pos, module_attr=f"{module}.{attr}"))
-        else:
-            res.events.append(OpcodeEvent(name, pos, anomaly="bad_global_arg"))
+            full = f"{module}.{attr}"
+            res.events.append(OpcodeEvent(name, pos, module_attr=full))
+            return full
+        res.events.append(OpcodeEvent(name, pos, anomaly="bad_global_arg"))
+        return None
 
     @staticmethod
     def _pop_mark(stack: list) -> list:

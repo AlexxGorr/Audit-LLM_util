@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+from auditllm.checks.pickle_scan.taint import Taint, taint_to_severity
 
 
 Severity = Literal["critical", "major", "minor"]
@@ -169,35 +170,158 @@ class RuleEngine:
     """Применяет hard/soft правила и контекстные эвристики."""
 
     def evaluate(
-        self,
-        events: list[OpcodeEvent],
-        ctx: RuleContext,
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
     ) -> list[Finding]:
         findings: list[Finding] = []
+
+        # S2b-3: множество module_attr, реально достигших стока (REDUCE_TAINT ≥ HARD).
+        reached: frozenset[str] = frozenset(
+            ev.module_attr for ev in events
+            if ev.opcode == "REDUCE_TAINT"
+            and ev.taint is not None and ev.taint >= Taint.HARD
+            and ev.module_attr
+        )
 
         # 1. По каждому module.attr
         for ev in events:
             if ev.anomaly:
                 findings.append(self._anomaly_to_finding(ev, ctx))
                 continue
+            if ev.opcode == "REDUCE_TAINT":
+                continue  # taint-носитель, не источник finding по имени
             if not ev.module_attr and not ev.reduce_return:
                 continue
-            findings.append(self._match_module_attr(ev, ctx))
+            findings.append(self._match_module_attr(ev, ctx, reached))
 
-        # 2. Контекстные правила (по всему потоку)
+        # 2. Taint-стоки: finding на достижении tainted-значением стока.
+        #    Дедуп по pos с уже сгенерированными module_attr/reduce_return finding'ами.
+        findings.extend(self._taint_findings(events, ctx, findings))
+
+        # 2b. Taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7).
+        findings.extend(self._sink_findings(events, ctx, findings))
+
+        # 3. Контекстные правила (по всему потоку)
         findings.extend(self._contextual_rules(events, ctx))
 
         return findings
 
+    # ── taint-стоки (P0.2, S2a) ────────────────────────────────
+    _DEDUP_CODES = frozenset({
+        "hard_block", "soft_major", "soft_minor",
+        "reduce_return_hard_block", "reduce_return_soft_major",
+        "reduce_return_soft_minor",
+    })
+
+    def _taint_findings(
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
+            prior: list[Finding],
+    ) -> list[Finding]:
+        """Finding на taint-стоке (REDUCE_TAINT).
+
+        Дедуп: если на том же pos уже есть finding по имени/reduce_return,
+        taint-сток не дублируется — приоритет у более специфичного кода.
+        """
+        covered_pos = {f.pos for f in prior if f.code in self._DEDUP_CODES}
+        out: list[Finding] = []
+        for ev in events:
+            if ev.opcode != "REDUCE_TAINT" or ev.taint is None:
+                continue
+            if ev.pos in covered_pos:
+                continue
+            sev = taint_to_severity(ev.taint)
+            if ev.taint == Taint.CLEAN:
+                continue
+            out.append(Finding(
+                severity=sev,
+                code="reduce_taint",
+                message=f"tainted value reaches REDUCE (taint={ev.taint.name})",
+                pos=ev.pos,
+                inner_file=ctx.inner_file,
+            ))
+        return out
+
+    # ── taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7) ────────
+    _SINK_KINDS = frozenset({"BUILD", "SETITEM", "OBJ", "INST"})
+
+    def _sink_findings(
+            self,
+            events: list[OpcodeEvent],
+            ctx: RuleContext,
+            prior: list[Finding],
+    ) -> list[Finding]:
+        """Finding на taint-стоке (TAINT_SINK).
+
+        P1.7: BUILD на unknown-класс (не из SAFE_GLOBALS) с tainted state
+        → минимум major (build_unknown_state).
+        """
+        covered = {(f.pos, f.code) for f in prior}
+        out: list[Finding] = []
+        for ev in events:
+            if ev.opcode != "TAINT_SINK" or ev.taint is None:
+                continue
+            if ev.sink_kind not in self._SINK_KINDS:
+                continue
+            if ev.taint == Taint.CLEAN:
+                continue
+            # P1.7: BUILD на unknown-класс с tainted state → major
+            if (
+                ev.sink_kind == "BUILD"
+                and ev.module_attr is not None
+                and ev.module_attr not in SAFE_GLOBALS
+                and ev.taint >= Taint.SOFT_MINOR
+            ):
+                if (ev.pos, "build_unknown_state") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="build_unknown_state",
+                    message=(
+                        f"BUILD on unknown class {ev.module_attr} "
+                        f"with tainted state (taint={ev.taint.name})"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
+                continue
+            if (ev.pos, "sink_taint") in covered:
+                continue
+            out.append(Finding(
+                severity=taint_to_severity(ev.taint),
+                code="sink_taint",
+                message=(
+                    f"tainted value reaches {ev.sink_kind} "
+                    f"(taint={ev.taint.name})"
+                ),
+                pos=ev.pos,
+                module_attr=ev.module_attr,
+                inner_file=ctx.inner_file,
+            ))
+        return out
+
     # ── отдельный module.attr ──────────────────────────────────
-    def _match_module_attr(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
+    def _match_module_attr(
+            self, ev: OpcodeEvent, ctx: RuleContext, reached: frozenset[str],
+    ) -> Finding:
         full = ev.reduce_return or ev.module_attr or ""
         code_prefix = "reduce_return_" if ev.reduce_return else ""
         if full in HARD_BLOCK:
+            # S2b-3: critical только если global достиг стока.
+            # reduce_return_* — достиг по определению (REDUCE_RETURN).
+            # Иначе (STACK_GLOBAL/GLOBAL/INST без REDUCE) — minor.
+            is_reached = bool(code_prefix) or full in reached
             return Finding(
-                severity="critical",
+                severity="critical" if is_reached else "minor",
                 code=f"{code_prefix}hard_block" if code_prefix else "hard_block",
-                message=f"{full} ({HARD_BLOCK[full]})",
+                message=(
+                    f"{full} ({HARD_BLOCK[full]})"
+                    if is_reached else
+                    f"{full} ({HARD_BLOCK[full]}; not reached any sink)"
+                ),
                 pos=ev.pos,
                 module_attr=full,
                 inner_file=ctx.inner_file,
@@ -242,6 +366,13 @@ class RuleEngine:
     # ── аномалии эмулятора ─────────────────────────────────────
     def _anomaly_to_finding(self, ev: OpcodeEvent, ctx: RuleContext) -> Finding:
         anomaly = ev.anomaly or "unknown"
+        if anomaly == "taint_budget_exhausted":
+            # fail-closed: taint-анализ не завершён → major (V1a: fail в balanced)
+            return Finding(
+                severity="major", code="taint_budget_exhausted",
+                message="taint budget exhausted; result is fail-closed (unknown→major)",
+                pos=ev.pos, inner_file=ctx.inner_file,
+            )
         if anomaly == "dynamic_global":
             # критично при balanced/strict, minor при permissive
             sev: Severity = "minor" if ctx.policy == "permissive" else "critical"
@@ -291,19 +422,28 @@ class RuleEngine:
         # Не добавляет critical сам по себе — иначе легитимный numpy.array даёт fail.
         has_stack_global = any(e.opcode == "STACK_GLOBAL" for e in events)
         if has_stack_global and ctx.reduce_count > 0:
+            # S2b-3: reduce_chain только если hard-global реально достиг стока
+            # (REDUCE_TAINT >= HARD). Иначе os.system за POP давал ложный critical.
+            reached: frozenset[str] = frozenset(
+                e.module_attr for e in events
+                if e.opcode == "REDUCE_TAINT"
+                and e.taint is not None and e.taint >= Taint.HARD
+                and e.module_attr
+            )
             hard_attrs = [
                 e.module_attr for e in events
                 if e.module_attr and e.module_attr in HARD_BLOCK
             ]
+            hard_reached = [a for a in hard_attrs if a in reached]
             soft_attrs = [
                 e.module_attr for e in events
                 if e.module_attr and e.module_attr.split(".")[0] in SOFT_MODULES_MAJOR
             ]
-            if hard_attrs:
+            if hard_reached:
                 out.append(Finding(
                     severity="critical",
                     code="reduce_chain",
-                    message=f"REDUCE on hard-blocked global: {hard_attrs[0]}",
+                    message=f"REDUCE on hard-blocked global: {hard_reached[0]}",
                     pos=-1, inner_file=ctx.inner_file,
                 ))
             elif soft_attrs:
@@ -333,19 +473,11 @@ class RuleEngine:
             ))
 
 
-        # R4: multi_stream + STACK_GLOBAL (во втором потоке) → critical
-        # Эмулятор помечает MULTI_STREAM аномалией; проверяем, что после неё есть STACK_GLOBAL
-        multi_idx = [i for i, e in enumerate(events) if e.opcode == "MULTI_STREAM"]
-        for i in multi_idx:
-            if any(e.opcode == "STACK_GLOBAL" for e in events[i + 1:]):
-                out.append(Finding(
-                    severity="critical",
-                    code="multi_stream_global",
-                    message="STACK_GLOBAL in second pickle stream",
-                    pos=events[i].pos, inner_file=ctx.inner_file,
-                ))
-                break
-
+        # P1.6: multi_stream_global удалён. Severity файла = max по потокам
+        # (агрегация в VerdictAggregator: findings собираются по всем events,
+        # critical в любом потоке → fail). Отдельное правило дублировало
+        # reduce_taint/hard_block во втором потоке и давало ложный critical
+        # при легитимном multi-stream без опасного стока.
         return out
 
 

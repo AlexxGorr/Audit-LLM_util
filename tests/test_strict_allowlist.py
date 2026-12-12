@@ -5,6 +5,7 @@ from pathlib import Path
 from auditllm.checks.pickle_check import PickleCheck
 from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
 from auditllm.checks.pickle_scan.rules import RuleContext, RuleEngine
+from auditllm.checks.pickle_scan.taint import Taint
 
 
 def test_unknown_import_default_minor() -> None:
@@ -28,11 +29,22 @@ def test_safe_global_passes_allowlist() -> None:
     assert f.severity == "minor"
 
 
-def test_hard_block_unchanged_by_allowlist() -> None:
+def test_hard_block_without_reduce_is_minor() -> None:
+    """S2b-3: имя встретилось, но до стока не дошло → minor (не critical)."""
     ev = OpcodeEvent("STACK_GLOBAL", 0, module_attr="os.system")
     f = RuleEngine().evaluate([ev], RuleContext(strict_allowlist=True))[0]
     assert f.code == "hard_block"
-    assert f.severity == "critical"
+    assert f.severity == "minor"
+
+
+def test_hard_block_with_reduce_is_critical() -> None:
+    """S2b-3: имя достигло стока → critical."""
+    ev_sg = OpcodeEvent("STACK_GLOBAL", 0, module_attr="os.system")
+    ev_rt = OpcodeEvent("REDUCE_TAINT", 5, taint=Taint.HARD, module_attr="os.system")
+    findings = RuleEngine().evaluate([ev_sg, ev_rt], RuleContext(strict_allowlist=True))
+    hb = [f for f in findings if f.code == "hard_block"]
+    assert len(hb) == 1
+    assert hb[0].severity == "critical"
 
 
 def test_pickle_check_propagates_strict_allowlist(tmp_path: Path) -> None:

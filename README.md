@@ -146,7 +146,8 @@ auditllm inspect model.gguf --show hash  # + hash (медленно; показ�
 auditllm inspect --all                    # все файлы в папке
 auditllm inspect model.gguf --search "llama"     # поиск по metadata/opcodes
 auditllm inspect model.gguf --json
-auditllm inspect model.pth --findings                      # структурированный список findings
+auditllm inspect model.pth --findings                       # структурированный список findings
+# → dangerous[] = [{category: "reduce_taint", ...}] — tainted-значение достигло REDUCE
 auditllm inspect model.pth --findings --pickle-policy permissive  # разбор без блокировки
 auditllm inspect model.pth --pickle-policy strict           # строгий режим
 auditllm inspect model.pth --pickle-strict-allowlist        # allowlist: неизвестный глобал → major
@@ -243,13 +244,20 @@ safetensors не имеет фиксированной сигнатуры: пе�
 
 ### `pickle` — безопасность pickle
 
-Статический анализ pickle-потоков **без выполнения**. Поддерживает:
+**Анализ достижимости по опкодам, не sandbox.** Статический анализ pickle-потоков **без выполнения**.
+Finding формируется **не** по факту присутствия опасного имени, а **когда tainted-значение достигает стока** (`REDUCE`/`BUILD`/`SETITEM`/`OBJ`/`INST`). Константная строка `'os.system'`, снятая `POP` до `REDUCE`, **не** даёт `critical`.
+
+Поддерживает:
 - **«Сырой» pickle:** `.pkl`, `.pickle`, `.joblib`, `.dill`
 - **PyTorch-чекпоинты:** `.pt`, `.pth`, `.bin`, `.ckpt` (ZIP-контейнеры)
 - **Контейнеры:** `.zip`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.7z`, `.npy`, `.npz`
   - классификация по **magic bytes**, не по расширению
   - рекурсивный обход (глубина 3, `context["pickle_max_depth"]`)
   - бюджет распаковки 200 MB (`context["pickle_unpack_budget_mb"]`) — защита от Zip Bomb
+
+**Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже).
+
+**Бюджет taint-анализа** (`context["pickle_taint_budget_ops"]`, дефолт `10000`): при исчерпании — **fail-closed** (`unknown`/`major`), поток **не** пропускается. Защита от «удлинения потока» обфускатором.
 
 **Архитектура:**
 
@@ -287,11 +295,14 @@ safetensors не имеет фиксированной сигнатуры: пе�
 
 **CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
+**Исключение для fail-closed:** `taint_budget_exhausted` (`major`) в `balanced` даёт **`fail`**, а не `warn` — иначе fail-closed обесценивается (V1a).
+
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
-- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`
-- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream`
+- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`
+- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream` / `budget_exceeded` / `taint_budget_exhausted`
+- **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
 - `inner_files` — первые 10 имён внутри контейнера
@@ -353,7 +364,8 @@ audit_llm/
         ├── pickle_check.py # PickleCheck (оркестратор)
         ├── pickle_scan/ # внутренние модули pickle-сканера
         │ ├── container_walker.py # обход ZIP/TAR/GZIP/NPY
-        │ ├── opcode_emulator.py # эмулятор стека pickle
+        │ ├── opcode_emulator.py # эмулятор стека pickle + taint-стек
+        │ ├── taint.py           # Taint-решётка (clean<soft_minor<soft_major<unknown<hard)
         │ ├── rules.py # RuleEngine (hard/soft + контекст)
         │ ├── verdict.py # VerdictAggregator (политики)
         │ └── __init__.py

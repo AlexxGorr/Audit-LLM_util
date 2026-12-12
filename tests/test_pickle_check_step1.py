@@ -8,10 +8,12 @@ from auditllm.checks.pickle_check import PickleCheck
 FIX = Path(__file__).parent / "fixtures" / "pickle"
 
 
+# obfuscated_memo_v4: os.system снят POP до REDUCE -> не достигает стока,
+# S2b-3 -> hard_block minor -> warn (по ТЗ: "os.system за POP -> не critical").
 @pytest.mark.parametrize("name,expected_status", [
     ("clean_v4.pkl", "warn"),
     ("os_system_v4.pkl", "fail"),
-    ("obfuscated_memo_v4.pkl", "fail"),
+    ("obfuscated_memo_v4.pkl", "warn"),
     ("multi_stream.pkl", "fail"),
     ("os_system_v0.pkl", "fail"),
     ("evil_model.pt", "fail"),
@@ -22,8 +24,9 @@ def test_status(name: str, expected_status: str) -> None:
 
 
 def test_obfuscated_resolves_module_attr() -> None:
+    """S2b-3: имя резолвится, но не достигает стока -> warnings, не dangerous."""
     res = PickleCheck().run(FIX / "obfuscated_memo_v4.pkl")
-    modules = {d["module"] for d in res.details["dangerous"]}
+    modules = {w["module"] for w in res.details["warnings"]}
     assert "os.system" in modules
 
 
