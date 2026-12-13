@@ -41,6 +41,7 @@ HELP_TEXT = """\
                  [--findings] [--disasm] [--container] 
                  [--pickle-policy P] [--pickle-strict-allowlist] 
                  [--json] [--all] [--no-progress]
+                 Pipe (|) в shell НЕ поддерживается; используй --search PATTERN
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
   trust <repo_id>                                                    Репутация на HF
@@ -286,6 +287,18 @@ class AuditShell:
             else:
                 paths.append(Path(args[i]))
                 i += 1
+
+        # 13.1: pipe (|) и unix-утилиты в shell не поддерживаются —
+        # они попадают в paths и дают file_not_found (реальный кейс:
+        # `inspect file --disasm | grep ...` → "|"/"grep" как пути).
+        _PIPE_TOKENS = {"|", "grep", "egrep", "fgrep", "head", "tail",
+                        "awk", "sed", "sort", "uniq", "wc", "cut", "xargs"}
+        if any(str(p) in _PIPE_TOKENS for p in paths):
+            print("🚨 Pipe (|) и unix-утилиты в shell не поддерживаются "
+                  "(grep/head/awk/sed попадают в пути).")
+            print("   Используй --search PATTERN (по disasm+metadata) или выйди из shell:")
+            print("   auditllm inspect <file> --disasm | grep ...")
+            return
 
         if findings and as_json:
             print("🚨 --findings и --json взаимоисключающие. Выбери одно.")

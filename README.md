@@ -181,7 +181,8 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
    - `truncated_stream` / `budget_exceeded` — **защита** (файл > 50 MB stream / > 200 MB unpack), **не** «баг»;
    - `memo_miss` — `BINGET` неизвестного слота (возможна обфускация, но часто — артефакт truncation).
 
-3. **`inspect --disasm` — точечный grep по опасным global.** Точный вариант (с `\b` и `grep -v`, иначе сотни ложных строк):
+3. **`inspect --disasm` — точечный grep по опасным global.** Точный вариант (с `\b` и `grep -v`, иначе сотни ложных строк).
+   **В zsh/CLI** pipe работает; **в `auditllm shell` — нет** (используй `--search PATTERN`; pipe-токены попадают в пути и дают `file_not_found`):
 
    ```zsh
    auditllm inspect /abs/path/model.pth --disasm \
@@ -195,6 +196,8 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
 4. **`inspect --disasm` — `__main__` и `_load_from_bytes`.** Отдельно опасны:
    - `GLOBAL '__main__ ...'` — класс из `__main__` (потенциальный `__setstate__` с побочными эффектами);
    - `torch.storage._load_from_bytes` — **вложенный** `torch.load` без `weights_only`.
+
+   **В zsh/CLI** (в shell — `--search __main__` / `--search _load_from_bytes`):
 
    ```zsh
    auditllm inspect /abs/path/model.pth --disasm | grep -E "(__main__|_load_from_bytes)"
