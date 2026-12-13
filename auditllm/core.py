@@ -115,18 +115,24 @@ def print_report(diff: dict, results: dict) -> None:
     agg = _aggregate_checks(results)
     if agg:
         print("🔒 ПРОВЕРКИ БЕЗОПАСНОСТИ:")
+        from rich.console import Console
+        from rich.table import Table
+        tbl = Table(show_header=False, box=None, padding=(0, 1), pad_edge=False)
+        tbl.add_column("check", style="bold", no_wrap=True, width=10)
+        tbl.add_column("ok", justify="right", no_wrap=True, width=10)
+        tbl.add_column("fail", justify="right", no_wrap=True, width=10)
+        tbl.add_column("warn", justify="right", no_wrap=True, width=10)
+        tbl.add_column("skip", justify="right", no_wrap=True, width=10)
         for check_name in sorted(agg):
             counts = agg[check_name]
-            parts = []
-            if counts["pass"]:
-                parts.append(f"[OK] × {counts['pass']}")
-            if counts["fail"]:
-                parts.append(f"[!] × {counts['fail']}")
-            if counts["warn"]:
-                parts.append(f"[?] × {counts['warn']}")
-            if counts["skip"]:
-                parts.append(f"[--] × {counts['skip']}")
-            print(f"  {check_name:10s} {'   '.join(parts)}")
+            tbl.add_row(
+                check_name,
+                f"[OK] × {counts['pass']}" if counts["pass"] else "-",
+                f"[!] × {counts['fail']}" if counts["fail"] else "-",
+                f"[?] × {counts['warn']}" if counts["warn"] else "-",
+                f"[--] × {counts['skip']}" if counts["skip"] else "-",
+            )
+        Console().print(tbl)
         print()
 
     critical_failures, major_failures, warnings = _collect_issues(results)
