@@ -354,3 +354,26 @@ def test_binbytes_payload_limit():
     # В стеке — bytes (REDUCE-детект работает), но в events — нет payload
     assert stack and isinstance(stack[0], bytes)
     assert not any(e.payload for e in res.events), res.events
+
+
+def test_soft_major_dedup_with_data_plane_exec():
+    """P0-16b-3: soft_major на pos с data_plane_exec не дублируется."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    ev = [
+        OpcodeEvent("GLOBAL", 0, module_attr="pickle.loads"),
+        OpcodeEvent("DATA_PLANE_EXEC", 10, module_attr="pickle.loads", taint=Taint.HARD),
+    ]
+    findings = _findings(ev)
+    codes_at_10 = [f.code for f in findings if f.pos == 10]
+    assert "data_plane_exec" in codes_at_10, findings
+    assert "soft_major" not in codes_at_10, findings
+
+
+def test_pickle_loads_without_payload_keeps_soft_major():
+    """P0-16b-3: pickle.loads БЕЗ payload (легитимный) → soft_major остаётся."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    ev = [OpcodeEvent("GLOBAL", 0, module_attr="pickle.loads")]
+    findings = _findings(ev)
+    soft = [f for f in findings if f.code == "soft_major"]
+    assert soft, findings

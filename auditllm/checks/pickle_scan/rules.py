@@ -10,7 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+from auditllm.checks.pickle_scan.opcode_emulator import (
+    DATA_PLANE_CALLABLES,
+    OpcodeEvent,
+)
 from auditllm.checks.pickle_scan.taint import Taint, taint_to_severity
 
 
@@ -199,6 +202,12 @@ class RuleEngine:
             and ev.module_attr
         )
 
+        # P0-16b-3: pos, где эмитится data_plane_exec — для дедупа
+        # soft_major на том же pos (data_plane_exec специфичнее).
+        dp_positions: frozenset[int] = frozenset(
+            ev.pos for ev in events if ev.opcode == "DATA_PLANE_EXEC"
+        )
+
         # 1. По каждому module.attr
         for ev in events:
             if ev.anomaly:
@@ -206,13 +215,17 @@ class RuleEngine:
                 continue
             if ev.opcode == "REDUCE_TAINT":
                 continue  # taint-носитель, не источник finding по имени
+            if ev.opcode == "DATA_PLANE_EXEC":
+                continue  # обрабатывается в _taint_findings (16b-1b)
             if not ev.module_attr and not ev.reduce_return:
                 continue
-            findings.append(self._match_module_attr(ev, ctx, reached))
+            f = self._match_module_attr(ev, ctx, reached, dp_positions)
+            if f is not None:
+                findings.append(f)
 
         # 2. Taint-стоки: finding на достижении tainted-значением стока.
         #    Дедуп по pos с уже сгенерированными module_attr/reduce_return finding'ами.
-        findings.extend(self._taint_findings(events, ctx, findings))
+        findings.extend(self._taint_findings(events, ctx, findings, dp_positions))
 
         # 2b. Taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7).
         findings.extend(self._sink_findings(events, ctx, findings))
@@ -281,6 +294,7 @@ class RuleEngine:
             events: list[OpcodeEvent],
             ctx: RuleContext,
             prior: list[Finding],
+            dp_positions: frozenset[int] = frozenset(),
     ) -> list[Finding]:
         """Finding на taint-стоке (REDUCE_TAINT).
 
@@ -292,11 +306,10 @@ class RuleEngine:
         # P0-16b-1: DATA_PLANE_EXEC — payload в данных, не в опкодах.
         # Собираем pos, чтобы reduce_taint на том же pos не дублировался
         # (data_plane_exec специфичнее — приоритет у него).
-        dp_positions: set[int] = set()
+        # dp_positions переданы из evaluate (16b-3): не пересчитываем.
         for ev in events:
             if ev.opcode != "DATA_PLANE_EXEC":
                 continue
-            dp_positions.add(ev.pos)
             out.append(Finding(
                 severity="critical",
                 code="data_plane_exec",
@@ -450,7 +463,8 @@ class RuleEngine:
     # ── отдельный module.attr ──────────────────────────────────
     def _match_module_attr(
             self, ev: OpcodeEvent, ctx: RuleContext, reached: frozenset[str],
-    ) -> Finding:
+            dp_positions: frozenset[int] = frozenset(),
+    ) -> Finding | None:
         full = ev.reduce_return or ev.module_attr or ""
         code_prefix = "reduce_return_" if ev.reduce_return else ""
         if full in HARD_BLOCK:
@@ -479,6 +493,12 @@ class RuleEngine:
                 pos=ev.pos, module_attr=full, inner_file=ctx.inner_file,
             )
         module = full.split(".")[0]
+        # P0-16b-3: если на этом pos уже есть data_plane_exec (16b-1) —
+        # не дублируем soft_major (data_plane_exec критичнее и в dangerous[]).
+        # Только при dp_positions: pickle.loads БЕЗ payload (легитимный)
+        # сохраняет soft_major.
+        if full in DATA_PLANE_CALLABLES and ev.pos in dp_positions:
+            return None
         if module in SOFT_MODULES_MAJOR:
             return Finding(
                 severity="major",
