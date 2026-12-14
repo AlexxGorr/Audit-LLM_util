@@ -17,6 +17,16 @@ from auditllm.checks.pickle_scan.rules import Finding, Policy, RuleContext
 _SEVERITY_ORDER = {"critical": 3, "major": 2, "minor": 1}
 
 
+# P0-15: коды, которые не даунгрейдятся политикой (fail-closed).
+_FAIL_CLOSED_CODES: frozenset[str] = frozenset({
+    "taint_budget_exhausted",
+    "parse_error_fail_closed",
+    "memo_miss_fail_closed",
+    "unknown_opcode_fail_closed",
+    "data_plane_exec",
+})
+
+
 class VerdictAggregator:
     """Собирает CheckResult из findings + метаданных обхода."""
 
@@ -101,15 +111,17 @@ class VerdictAggregator:
             if major or minor:
                 return "fail"
             return "warn"
+        # P0-15: fail-closed коды не даунгрейдятся политикой (ни balanced, ни
+        # permissive). critical уже отсечён выше; здесь — major-носители
+        # fail-closed (taint_budget_exhausted исторически major).
+        if any(f.code in _FAIL_CLOSED_CODES for f in major):
+            return "fail"
         if policy == "balanced":
-            # V1a: fail-closed taint budget → fail, а не warn (иначе обесценивается)
-            if any(f.code == "taint_budget_exhausted" for f in major):
-                return "fail"
             if major or minor:
                 return "warn"
             return "warn"
         if policy == "permissive":
-            # только critical → fail (уже отсечено выше); всё остальное → warn
+            # только critical/fail-closed → fail; всё остальное → warn
             return "warn"
         return "warn"
 

@@ -52,6 +52,8 @@ _STR_OPCODES = frozenset({
     "SHORT_BINUNICODE", "BINUNICODE", "UNICODE",
     "BINUNICODE8", "SHORT_BINSTRING", "BINSTRING", "STRING",
 })
+_STR_CONCAT_OPCODES = frozenset({"BINARY_ADD", "BUILD_STRING"})
+_SLICE_OPCODES = frozenset({"SLICE1", "SLICE2", "SLICE3"})
 _PUSH_OBJ = frozenset({
     "NONE", "NEWTRUE", "NEWFALSE", "INT", "BININT", "BININT1", "BININT2",
     "LONG", "LONG1", "LONG4", "FLOAT", "BINFLOAT",
@@ -407,7 +409,38 @@ class OpcodeEmulator:
                 t_pop()
             stack.append(_OBJ)
             t_push(Taint.CLEAN)
-        # PROTO / FRAME / STOP — без изменений стека
+        elif name in _STR_CONCAT_OPCODES:
+            if name == "BUILD_STRING" and isinstance(arg, int) and arg > 0:
+                t_items = t_drain(arg)
+                for _ in range(arg):
+                    if stack:
+                        stack.pop()
+                stack.append("")
+                t_push(max_taint(*t_items) if t_items else Taint.CLEAN)
+            else:
+                t_right = t_pop()
+                t_left = t_pop()
+                for _ in range(2):
+                    if stack:
+                        stack.pop()
+                stack.append("")
+                t_push(max_taint(t_left, t_right))
+        elif name in _SLICE_OPCODES:
+            n_args = {"SLICE1": 1, "SLICE2": 2, "SLICE3": 3}[name]
+            t_args = t_drain(n_args)
+            for _ in range(n_args):
+                if stack:
+                    stack.pop()
+            t_obj = t_pop() if stack else Taint.CLEAN
+            if stack:
+                stack.pop()
+            stack.append(_OBJ)
+            t_push(max_taint(t_obj, *t_args) if t_args else t_obj)
+        elif name in ("PROTO", "FRAME", "STOP"):
+            pass  # без изменений стека
+        else:
+            res.events.append(OpcodeEvent(name, pos, anomaly="unknown_opcode"))
+            res.parse_errors.append(f"unknown opcode {name} at {pos}")
 
     def _resolve_reduce_return(
             self, callable_: Any, args: Any, pos: int, res: EmulatorResult,

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from auditllm.checks.base import Check, CheckResult
 from auditllm.checks.pickle_scan.container_walker import ContainerWalker
 from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEmulator
-from auditllm.checks.pickle_scan.rules import RuleContext, RuleEngine
+from auditllm.checks.pickle_scan.rules import Finding, RuleContext, RuleEngine
 from auditllm.checks.pickle_scan.verdict import VerdictAggregator
 
 if TYPE_CHECKING:
@@ -116,10 +116,15 @@ class PickleCheck(Check):
                 d["inner_file"] = ref.inner_path
                 disassembly.append(d)
             for err in emu.parse_errors:
-                parse_warnings.append({
-                    "type": "parse_error", "message": err,
-                    "pos": -1, "inner_file": ref.inner_path,
-                })
+                # P0-15: parse_error = эмулятор разошёлся с CPython → fail-closed.
+                # Finding (critical), не warning: critical → fail во всех политиках.
+                all_findings.append(Finding(
+                    severity="critical",
+                    code="parse_error_fail_closed",
+                    message=err,
+                    pos=-1,
+                    inner_file=ref.inner_path,
+                ))
 
             rctx = RuleContext(
                 policy=policy,

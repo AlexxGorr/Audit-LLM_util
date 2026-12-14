@@ -82,6 +82,21 @@ HARD_BLOCK: dict[str, str] = {
 }
 
 
+# P0-15 (7а): RCE-подмножество HARD_BLOCK — critical на достигнутом стоке
+# независимо от политики. Не-RCE (operator.*, functools.partial, types.*)
+# остаются по S2b-3, чтобы «os.system за POP» не давал ложный critical.
+_HARD_RCE: frozenset[str] = frozenset({
+    "os.system", "os.popen", "os.spawn", "os.spawnl", "os.spawnv",
+    "posix.system", "posix.popen", "nt.system",
+    "subprocess.Popen", "subprocess.call", "subprocess.run",
+    "subprocess.check_call", "subprocess.check_output",
+    "builtins.eval", "builtins.exec", "builtins.compile",
+    "builtins.__import__",
+    "torch.hub.load", "torch.serialization._load", "torch.jit.load",
+    "distutils.spawn",
+})
+
+
 # ── SOFT_INDICATORS: модуль, у которого опасен любой атрибут ───
 # major — warn при balanced, fail при strict
 SOFT_MODULES_MAJOR: dict[str, str] = {
@@ -205,7 +220,50 @@ class RuleEngine:
         # 3. Контекстные правила (по всему потоку)
         findings.extend(self._contextual_rules(events, ctx))
 
+        # 4. C1 (P0-15): dynamic_global → critical, только если этот _OBJ
+        # реально достиг стока после него (REDUCE/BUILD/TAINT_SINK с
+        # taint >= UNKNOWN). Иначе — базовая severity (minor в permissive).
+        # Семантика «достижимость, а не имя» (S2b-3).
+        findings = self._promote_dynamic_global(events, findings)
+
         return findings
+
+    def _promote_dynamic_global(
+            self, events: list[OpcodeEvent], findings: list[Finding],
+    ) -> list[Finding]:
+        """C1: dynamic_global после которого есть tainted-сток → critical."""
+        dg_positions = [
+            f.pos for f in findings
+            if f.code == "dynamic_global" and f.severity != "critical"
+        ]
+        if not dg_positions:
+            return findings
+        sink_positions = {
+            ev.pos for ev in events
+            if (
+                (ev.opcode in ("REDUCE_TAINT", "TAINT_SINK")
+                 and ev.taint is not None and ev.taint >= Taint.UNKNOWN)
+            )
+        }
+        if not sink_positions:
+            return findings
+        out: list[Finding] = []
+        for f in findings:
+            if f.code == "dynamic_global" and f.severity != "critical":
+                if any(s > f.pos for s in sink_positions):
+                    f = Finding(
+                        severity="critical",
+                        code="dynamic_global",
+                        message=(
+                            "STACK_GLOBAL with non-string stack "
+                            "(tainted sink reached after)"
+                        ),
+                        pos=f.pos,
+                        module_attr=f.module_attr,
+                        inner_file=f.inner_file,
+                    )
+            out.append(f)
+        return out
 
     # ── taint-стоки (P0.2, S2a) ────────────────────────────────
     _DEDUP_CODES = frozenset({
@@ -236,6 +294,19 @@ class RuleEngine:
             # от module_attr. Иначе легитимные torch.*/OrderedDict дают сотни
             # reduce_taint major (шум на реальных моделях).
             if ev.taint != Taint.HARD:
+                # P0-15 V1a: REDUCE с не-строковым callable (module_attr=None)
+                # от tainted-глобала → сток достигнут, fail-closed.
+                if ev.module_attr is None and ev.taint >= Taint.UNKNOWN:
+                    out.append(Finding(
+                        severity="critical",
+                        code="data_plane_exec",
+                        message=(
+                            "REDUCE with non-string callable "
+                            f"(taint={ev.taint.name}) — fail-closed"
+                        ),
+                        pos=ev.pos,
+                        inner_file=ctx.inner_file,
+                    ))
                 continue
             out.append(Finding(
                 severity="critical",
@@ -312,10 +383,20 @@ class RuleEngine:
         full = ev.reduce_return or ev.module_attr or ""
         code_prefix = "reduce_return_" if ev.reduce_return else ""
         if full in HARD_BLOCK:
-            # S2b-3: critical только если global достиг стока.
-            # reduce_return_* — достиг по определению (REDUCE_RETURN).
-            # Иначе (STACK_GLOBAL/GLOBAL/INST без REDUCE) — minor.
+            # P0-15 (7а): RCE-подмножество всегда critical на достигнутом стоке.
+            # REDUCE_RETURN — достигнут по определению; иначе — только если
+            # REDUCE_TAINT с этим module_attr реально был (full in reached).
+            # Не-RCE hard_block (operator.*, functools.partial, types.*) —
+            # S2b-3: minor если not reached (не ломаем «os.system за POP»).
+            is_rce = full in _HARD_RCE
             is_reached = bool(code_prefix) or full in reached
+            if is_rce and (code_prefix or full in reached):
+                return Finding(
+                    severity="critical",
+                    code=f"{code_prefix}hard_block" if code_prefix else "hard_block",
+                    message=f"{full} ({HARD_BLOCK[full]})",
+                    pos=ev.pos, module_attr=full, inner_file=ctx.inner_file,
+                )
             return Finding(
                 severity="critical" if is_reached else "minor",
                 code=f"{code_prefix}hard_block" if code_prefix else "hard_block",
@@ -324,9 +405,7 @@ class RuleEngine:
                     if is_reached else
                     f"{full} ({HARD_BLOCK[full]}; not reached any sink)"
                 ),
-                pos=ev.pos,
-                module_attr=full,
-                inner_file=ctx.inner_file,
+                pos=ev.pos, module_attr=full, inner_file=ctx.inner_file,
             )
         module = full.split(".")[0]
         if module in SOFT_MODULES_MAJOR:
@@ -376,7 +455,7 @@ class RuleEngine:
                 pos=ev.pos, inner_file=ctx.inner_file,
             )
         if anomaly == "dynamic_global":
-            # критично при balanced/strict, minor при permissive
+            # Базовая severity; C1-повышение до critical — в evaluate().
             sev: Severity = "minor" if ctx.policy == "permissive" else "critical"
             return Finding(
                 severity=sev, code="dynamic_global",
@@ -402,14 +481,22 @@ class RuleEngine:
                 pos=ev.pos, inner_file=ctx.inner_file,
             )
         if anomaly == "memo_miss":
+            # P0-15: fail-closed — memo_miss = рассинхрон эмулятора с CPython
             return Finding(
-                severity="minor", code="memo_miss",
-                message="BINGET of unknown memo slot (possibly obfuscated)",
+                severity="critical", code="memo_miss_fail_closed",
+                message="BINGET of unknown memo slot (fail-closed)",
                 pos=ev.pos, inner_file=ctx.inner_file,
             )
-        # bad_global_arg / прочее
+        if anomaly in ("unknown_opcode", "bad_global_arg"):
+            # P0-15: неизвестный/неисполнимый опкод = стек недостоверен
+            return Finding(
+                severity="critical", code="unknown_opcode_fail_closed",
+                message=f"emulator could not process opcode ({anomaly})",
+                pos=ev.pos, inner_file=ctx.inner_file,
+            )
+        # прочие аномалии — fail-closed
         return Finding(
-            severity="minor", code=anomaly,
+            severity="critical", code="unknown_opcode_fail_closed",
             message=f"emulator anomaly: {anomaly}",
             pos=ev.pos, inner_file=ctx.inner_file,
         )
