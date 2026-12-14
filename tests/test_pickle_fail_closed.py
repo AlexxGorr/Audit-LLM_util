@@ -178,3 +178,34 @@ def test_parse_error_fail_closed_through_check(tmp_path):
         d.get("type") == "parse_error_fail_closed"
         for d in result.details.get("dangerous", [])
     ), result.details.get("dangerous")
+
+
+def test_ext_persid_next_buffer_unknown():
+    """P0-16a: EXT*/PERSID/NEXT_BUFFER/BYTEARRAY8 → UNKNOWN, не CLEAN."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    from auditllm.checks.pickle_scan.taint import Taint
+
+    for opcode in ("EXT1", "EXT2", "EXT4", "PERSID", "BINPERSID",
+                   "NEXT_BUFFER", "BYTEARRAY8"):
+        emu = OpcodeEmulator()
+        res = EmulatorResult()
+        stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+        state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+        emu._process(opcode, 0, 0, stack, taint, memo, taint_memo,
+                     memo_gen, res, state)
+        assert taint == [Taint.UNKNOWN], (opcode, taint)
+
+
+def test_binbytes_stays_clean():
+    """P0-16a: BINBYTES* остаются CLEAN (payload — 16b)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    from auditllm.checks.pickle_scan.taint import Taint
+
+    for opcode in ("BINBYTES", "SHORT_BINBYTES", "BINBYTES8"):
+        emu = OpcodeEmulator()
+        res = EmulatorResult()
+        stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+        state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+        emu._process(opcode, b"x", 0, stack, taint, memo, taint_memo,
+                     memo_gen, res, state)
+        assert taint == [Taint.CLEAN], (opcode, taint)

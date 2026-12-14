@@ -57,9 +57,17 @@ _SLICE_OPCODES = frozenset({"SLICE1", "SLICE2", "SLICE3"})
 _PUSH_OBJ = frozenset({
     "NONE", "NEWTRUE", "NEWFALSE", "INT", "BININT", "BININT1", "BININT2",
     "LONG", "LONG1", "LONG4", "FLOAT", "BINFLOAT",
-    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8", "BYTEARRAY8",
+    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8",
     "EMPTY_LIST", "EMPTY_TUPLE", "EMPTY_DICT", "EMPTY_SET",
+})
+# P0-16a: out-of-band ссылки и payload-носители. Эмулятор их не резолвит:
+# EXT* — copyreg._extension_registry, PERSID — persistent_load,
+# NEXT_BUFFER — buffer_callback, BYTEARRAY8 — bytearray-payload.
+# Резолвит их *целевой* unpickler, не эмулятор → UNKNOWN (не CLEAN),
+# иначе тихий пропуск (EXT-registry обходит SOTA-сканеры с 100% FNR).
+_PUSH_UNKNOWN = frozenset({
     "EXT1", "EXT2", "EXT4", "PERSID", "BINPERSID", "NEXT_BUFFER",
+    "BYTEARRAY8",
 })
 
 
@@ -218,6 +226,10 @@ class OpcodeEmulator:
         elif name in _PUSH_OBJ:
             stack.append(_OBJ)
             t_push(Taint.CLEAN)
+        elif name in _PUSH_UNKNOWN:
+            # P0-16a: резолв отложен на целевой unpickler → taint неизвестен
+            stack.append(_OBJ)
+            t_push(Taint.UNKNOWN)
         elif name == "MARK":
             stack.append(_MARK)
             # MARK — сентинел в stack, в taint-стеке его нет (синхронизация
