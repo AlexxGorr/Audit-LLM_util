@@ -34,6 +34,7 @@ class OpcodeEvent:
     anomaly: str | None = None  # dynamic_global / stack_underflow / multi_stream / memo_miss
     taint: Taint | None = None  # taint значения на стеке после операции (для стоков)
     sink_kind: str | None = None  # BUILD / SETITEM / OBJ / INST — taint-сток
+    payload: bytes | None = None  # P0-16b-2: BINBYTES* сырые байты (D1/D2 сканер)
 
 
 @dataclass
@@ -137,6 +138,7 @@ class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
     TAINT_BUDGET_OPS = 50000  # default; override via __init__
+    MAX_BINBYTES_PAYLOAD = 64 * 1024  # P0-16b-2: лимит payload для сканера констант
 
     def __init__(self, taint_budget_ops: int | None = None) -> None:
         if (
@@ -245,6 +247,12 @@ class OpcodeEmulator:
             # иначе REDUCE не видит data-plane-аргумент.
             if name in ("BINBYTES", "SHORT_BINBYTES", "BINBYTES8") and isinstance(arg, (bytes, bytearray)):
                 stack.append(bytes(arg))
+                # P0-16b-2: эмитим payload для сканера констант (D1/D2).
+                # Лимит: не тащим в events гигантские bytes (torch-тензоры).
+                if len(arg) <= self.MAX_BINBYTES_PAYLOAD:
+                    res.events.append(OpcodeEvent(
+                        name, pos, payload=bytes(arg),
+                    ))
             else:
                 stack.append(_OBJ)
             t_push(Taint.CLEAN)

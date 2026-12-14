@@ -217,6 +217,10 @@ class RuleEngine:
         # 2b. Taint-стоки BUILD/SETITEM/OBJ/INST (P1.3, P1.7).
         findings.extend(self._sink_findings(events, ctx, findings))
 
+        # 2c. P0-16b-2: сканер BINBYTES-констант (D1/D2) — вложенный
+        # pickle/marshal в данных, не в опкодах.
+        findings.extend(self._scan_binbytes_constants(events, ctx))
+
         # 3. Контекстные правила (по всему потоку)
         findings.extend(self._contextual_rules(events, ctx))
 
@@ -397,6 +401,51 @@ class RuleEngine:
                 inner_file=ctx.inner_file,
             ))
         return out
+
+
+    # ── P0-16b-2: сканер BINBYTES-констант (D1/D2) ─────────────
+    # magic bytes: pickle (0x80), marshal code-object (0xe3 py3 / 0x63 py2)
+    _NESTED_PICKLE_MAGIC = (b"\x80",)
+    _NESTED_MARSHAL_MAGIC = (b"\xe3", b"\x63")
+
+    def _scan_binbytes_constants(
+            self, events: list[OpcodeEvent], ctx: RuleContext,
+    ) -> list[Finding]:
+        """D1/D2: BINBYTES*-константа с pickle/marshal-magic → nested_*_possible.
+
+        Дёшево: проверка первых байтов payload, без декодирования base64/zlib
+        (D3 — отдельно, калибруется на легитимных фикстурах).
+        """
+        out: list[Finding] = []
+        for ev in events:
+            payload = ev.payload
+            if not payload:
+                continue
+            head = payload[:1]
+            if head in self._NESTED_PICKLE_MAGIC:
+                out.append(Finding(
+                    severity="major",
+                    code="nested_pickle_possible",
+                    message=(
+                        f"BINBYTES constant starts with pickle magic "
+                        f"(0x80) at pos {ev.pos}"
+                    ),
+                    pos=ev.pos,
+                    inner_file=ctx.inner_file,
+                ))
+            elif head in self._NESTED_MARSHAL_MAGIC:
+                out.append(Finding(
+                    severity="major",
+                    code="nested_marshal_possible",
+                    message=(
+                        f"BINBYTES constant starts with marshal code-object "
+                        f"magic ({head.hex()}) at pos {ev.pos}"
+                    ),
+                    pos=ev.pos,
+                    inner_file=ctx.inner_file,
+                ))
+        return out
+
 
     # ── отдельный module.attr ──────────────────────────────────
     def _match_module_attr(

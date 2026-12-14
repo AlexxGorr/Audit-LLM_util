@@ -303,3 +303,54 @@ def test_data_plane_exec_dedup_with_reduce_taint():
     codes = [f.code for f in findings if f.pos == 0]
     assert "data_plane_exec" in codes, codes
     assert "reduce_taint" not in codes, codes
+
+
+def test_nested_pickle_in_binbytes():
+    """P0-16b-2 D1: BINBYTES с 0x80 → nested_pickle_possible (major)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    ev = [OpcodeEvent("SHORT_BINBYTES", 0, payload=b"\x80\x04abc")]
+    findings = _findings(ev)
+    nested = [f for f in findings if f.code == "nested_pickle_possible"]
+    assert nested and nested[0].severity == "major", findings
+
+
+def test_nested_marshal_in_binbytes():
+    """P0-16b-2 D2: BINBYTES с 0xe3 → nested_marshal_possible (major)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    for magic in (b"\xe3", b"\x63"):
+        ev = [OpcodeEvent("SHORT_BINBYTES", 0, payload=magic + b"\x00\x00")]
+        findings = _findings(ev)
+        nested = [f for f in findings if f.code == "nested_marshal_possible"]
+        assert nested, (magic, findings)
+
+
+def test_plain_bytes_not_nested():
+    """P0-16b-2: обычные bytes (не magic) — без nested_*."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    ev = [OpcodeEvent("SHORT_BINBYTES", 0, payload=b"hello world")]
+    findings = _findings(ev)
+    assert not any(f.code.startswith("nested_") for f in findings), findings
+
+
+def test_binbytes_payload_captured_in_process():
+    """P0-16b-2: _process эмитит OpcodeEvent с payload для SHORT_BINBYTES."""
+    res = _run_process([
+        ("SHORT_BINBYTES", b"\x80\x04."),
+    ])
+    payloads = [e.payload for e in res.events if e.opcode == "SHORT_BINBYTES"]
+    assert payloads and payloads[0] == b"\x80\x04.", res.events
+
+
+def test_binbytes_payload_limit():
+    """P0-16b-2: payload > MAX_BINBYTES_PAYLOAD не эмитится (не тащим в events)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    emu = OpcodeEmulator()
+    res = EmulatorResult()
+    stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+    state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+    big = b"\x80" + b"x" * (emu.MAX_BINBYTES_PAYLOAD + 10)
+    emu._process("SHORT_BINBYTES", big, 0, stack, taint, memo, taint_memo,
+                 memo_gen, res, state)
+    # В стеке — bytes (REDUCE-детект работает), но в events — нет payload
+    assert stack and isinstance(stack[0], bytes)
+    assert not any(e.payload for e in res.events), res.events
