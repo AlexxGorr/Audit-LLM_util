@@ -116,6 +116,23 @@ _REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
 }
 
 
+# P0-16b-1: callables, исполняющие payload из данных (не из опкодов).
+# REDUCE с таким callable и bytes-аргументом (или tainted args) —
+# data-plane exec, critical во всех политиках.
+DATA_PLANE_CALLABLES: frozenset[str] = frozenset({
+    "pickle.loads", "pickle.load", "_pickle.loads",
+    "marshal.loads", "marshal.load",
+    "codecs.decode", "_codecs.decode",
+    "zlib.decompress", "zlib.decompressobj",
+    "gzip.decompress",
+    "bz2.decompress", "lzma.decompress",
+    "builtins.compile",
+    "types.FunctionType", "types.CodeType",
+    "dill._create_function", "dill.loads",
+    "cloudpickle.loads",
+})
+
+
 class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
@@ -224,7 +241,12 @@ class OpcodeEmulator:
             stack.append(arg)
             t_push(Taint.CLEAN)
         elif name in _PUSH_OBJ:
-            stack.append(_OBJ)
+            # P0-16b-1: BINBYTES* кладут сырые байты (payload), не _OBJ —
+            # иначе REDUCE не видит data-plane-аргумент.
+            if name in ("BINBYTES", "SHORT_BINBYTES", "BINBYTES8") and isinstance(arg, (bytes, bytearray)):
+                stack.append(bytes(arg))
+            else:
+                stack.append(_OBJ)
             t_push(Taint.CLEAN)
         elif name in _PUSH_UNKNOWN:
             # P0-16a: резолв отложен на целевой unpickler → taint неизвестен
@@ -366,6 +388,21 @@ class OpcodeEmulator:
                     "REDUCE_RETURN", pos, reduce_return=reduce_return,
                     taint=t_reduce,
                 ))
+            # P0-16b-1: data-plane exec — payload в аргументе, не в опкоде.
+            # (a) callable из DATA_PLANE_CALLABLES + args = bytes/bytearray;
+            # (b) callable из DATA_PLANE_CALLABLES + tainted args (UNKNOWN+)
+            #     — результат предыдущего REDUCE, payload уже «внутри».
+            if isinstance(callable_, str) and callable_ in DATA_PLANE_CALLABLES:
+                if isinstance(args, (bytes, bytearray)):
+                    res.events.append(OpcodeEvent(
+                        "DATA_PLANE_EXEC", pos, module_attr=callable_,
+                        taint=Taint.HARD,
+                    ))
+                elif t_args >= Taint.UNKNOWN:
+                    res.events.append(OpcodeEvent(
+                        "DATA_PLANE_EXEC", pos, module_attr=callable_,
+                        taint=Taint.HARD,
+                    ))
         elif name == "BUILD":
             if state.get("last_was_reduce"):
                 res.reduce_build_count += 1

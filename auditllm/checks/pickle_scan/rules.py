@@ -285,10 +285,32 @@ class RuleEngine:
         """
         covered_pos = {f.pos for f in prior if f.code in self._DEDUP_CODES}
         out: list[Finding] = []
+        # P0-16b-1: DATA_PLANE_EXEC — payload в данных, не в опкодах.
+        # Собираем pos, чтобы reduce_taint на том же pos не дублировался
+        # (data_plane_exec специфичнее — приоритет у него).
+        dp_positions: set[int] = set()
+        for ev in events:
+            if ev.opcode != "DATA_PLANE_EXEC":
+                continue
+            dp_positions.add(ev.pos)
+            out.append(Finding(
+                severity="critical",
+                code="data_plane_exec",
+                message=(
+                    f"data-plane exec: {ev.module_attr} called on "
+                    f"embedded payload"
+                ),
+                pos=ev.pos,
+                module_attr=ev.module_attr,
+                inner_file=ctx.inner_file,
+            ))
         for ev in events:
             if ev.opcode != "REDUCE_TAINT" or ev.taint is None:
                 continue
             if ev.pos in covered_pos:
+                continue
+            if ev.pos in dp_positions:
+                # data_plane_exec уже эмитирован на этом pos — не дублируем
                 continue
             # Только HARD: SOFT_MAJOR/UNKNOWN уже покрыты soft_major/unknown_import
             # от module_attr. Иначе легитимные torch.*/OrderedDict дают сотни

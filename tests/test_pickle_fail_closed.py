@@ -209,3 +209,97 @@ def test_binbytes_stays_clean():
         emu._process(opcode, b"x", 0, stack, taint, memo, taint_memo,
                      memo_gen, res, state)
         assert taint == [Taint.CLEAN], (opcode, taint)
+
+
+def _run_process(ops: list[tuple[str, object]]) -> "EmulatorResult":
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    emu = OpcodeEmulator()
+    res = EmulatorResult()
+    stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+    state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+    for i, (name, arg) in enumerate(ops):
+        emu._process(name, arg, i, stack, taint, memo, taint_memo,
+                     memo_gen, res, state)
+    return res
+
+
+def test_binbytes_payload_in_args_detected():
+    """P0-16b-1a: pickle.loads(<bytes>) → DATA_PLANE_EXEC."""
+    res = _run_process([
+        ("SHORT_BINUNICODE", "pickle.loads"),
+        ("SHORT_BINBYTES", b"\x80\x04."),
+        ("REDUCE", None),
+    ])
+    assert any(e.opcode == "DATA_PLANE_EXEC" for e in res.events), res.events
+
+
+def test_marshal_loads_payload_detected():
+    """P0-16b-1a: marshal.loads(<bytes>) → DATA_PLANE_EXEC."""
+    res = _run_process([
+        ("SHORT_BINUNICODE", "marshal.loads"),
+        ("SHORT_BINBYTES", b"\xe3\x00\x00\x00"),
+        ("REDUCE", None),
+    ])
+    assert any(e.opcode == "DATA_PLANE_EXEC" for e in res.events), res.events
+
+
+def test_data_plane_tainted_args_detected():
+    """P0-16b-1a (b): DATA_PLANE_CALLABLES + UNKNOWN args → DATA_PLANE_EXEC."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    emu = OpcodeEmulator()
+    res = EmulatorResult()
+    stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+    state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+    emu._process("SHORT_BINUNICODE", "pickle.loads", 0, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("EXT1", 0, 1, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("REDUCE", None, 2, stack, taint, memo, taint_memo, memo_gen, res, state)
+    assert any(e.opcode == "DATA_PLANE_EXEC" for e in res.events), res.events
+
+
+def test_non_data_plane_bytes_not_detected():
+    """P0-16b-1a: bytes в args у НЕ-data-plane callable — не DATA_PLANE_EXEC."""
+    res = _run_process([
+        ("SHORT_BINUNICODE", "collections.OrderedDict"),
+        ("SHORT_BINBYTES", b"hello"),
+        ("REDUCE", None),
+    ])
+    assert not any(e.opcode == "DATA_PLANE_EXEC" for e in res.events), res.events
+
+
+def test_soft_major_args_not_data_plane():
+    """P0-16b-1a: SOFT_MAJOR args (torch) не триггерит data-plane."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    emu = OpcodeEmulator()
+    res = EmulatorResult()
+    stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+    state = {"last_was_reduce": False, "taint_budget_exhausted": False}
+    emu._process("SHORT_BINUNICODE", "pickle.loads", 0, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("SHORT_BINUNICODE", "torch.Tensor", 1, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("REDUCE", None, 2, stack, taint, memo, taint_memo, memo_gen, res, state)
+    assert not any(e.opcode == "DATA_PLANE_EXEC" for e in res.events), res.events
+
+
+def test_data_plane_exec_finding_critical():
+    """P0-16b-1b: DATA_PLANE_EXEC → Finding(critical, data_plane_exec)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    ev = [OpcodeEvent("DATA_PLANE_EXEC", 0, module_attr="pickle.loads", taint=Taint.HARD)]
+    findings = _findings(ev)
+    dp = [f for f in findings if f.code == "data_plane_exec"]
+    assert dp and dp[0].severity == "critical", findings
+    assert _status(findings, "balanced") == "fail"
+    assert _status(findings, "permissive") == "fail"
+
+
+def test_data_plane_exec_dedup_with_reduce_taint():
+    """P0-16b-1b: DATA_PLANE_EXEC на pos дедупит reduce_taint на том же pos."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    ev = [
+        OpcodeEvent("DATA_PLANE_EXEC", 0, module_attr="pickle.loads", taint=Taint.HARD),
+        OpcodeEvent("REDUCE_TAINT", 0, taint=Taint.HARD, module_attr="pickle.loads"),
+    ]
+    findings = _findings(ev)
+    codes = [f.code for f in findings if f.pos == 0]
+    assert "data_plane_exec" in codes, codes
+    assert "reduce_taint" not in codes, codes
