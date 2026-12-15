@@ -34,6 +34,7 @@ class OpcodeEvent:
     anomaly: str | None = None  # dynamic_global / stack_underflow / multi_stream / memo_miss
     taint: Taint | None = None  # taint значения на стеке после операции (для стоков)
     sink_kind: str | None = None  # BUILD / SETITEM / OBJ / INST — taint-сток
+    payload: bytes | None = None  # P0-16b-2: BINBYTES* сырые байты (D1/D2 сканер)
 
 
 @dataclass
@@ -52,12 +53,22 @@ _STR_OPCODES = frozenset({
     "SHORT_BINUNICODE", "BINUNICODE", "UNICODE",
     "BINUNICODE8", "SHORT_BINSTRING", "BINSTRING", "STRING",
 })
+_STR_CONCAT_OPCODES = frozenset({"BINARY_ADD", "BUILD_STRING"})
+_SLICE_OPCODES = frozenset({"SLICE1", "SLICE2", "SLICE3"})
 _PUSH_OBJ = frozenset({
     "NONE", "NEWTRUE", "NEWFALSE", "INT", "BININT", "BININT1", "BININT2",
     "LONG", "LONG1", "LONG4", "FLOAT", "BINFLOAT",
-    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8", "BYTEARRAY8",
+    "BINBYTES", "SHORT_BINBYTES", "BINBYTES8",
     "EMPTY_LIST", "EMPTY_TUPLE", "EMPTY_DICT", "EMPTY_SET",
+})
+# P0-16a: out-of-band ссылки и payload-носители. Эмулятор их не резолвит:
+# EXT* — copyreg._extension_registry, PERSID — persistent_load,
+# NEXT_BUFFER — buffer_callback, BYTEARRAY8 — bytearray-payload.
+# Резолвит их *целевой* unpickler, не эмулятор → UNKNOWN (не CLEAN),
+# иначе тихий пропуск (EXT-registry обходит SOTA-сканеры с 100% FNR).
+_PUSH_UNKNOWN = frozenset({
     "EXT1", "EXT2", "EXT4", "PERSID", "BINPERSID", "NEXT_BUFFER",
+    "BYTEARRAY8",
 })
 
 
@@ -106,10 +117,28 @@ _REDUCE_RESOLVERS: dict[str, Callable[[list[Any]], str | None]] = {
 }
 
 
+# P0-16b-1: callables, исполняющие payload из данных (не из опкодов).
+# REDUCE с таким callable и bytes-аргументом (или tainted args) —
+# data-plane exec, critical во всех политиках.
+DATA_PLANE_CALLABLES: frozenset[str] = frozenset({
+    "pickle.loads", "pickle.load", "_pickle.loads",
+    "marshal.loads", "marshal.load",
+    "codecs.decode", "_codecs.decode",
+    "zlib.decompress", "zlib.decompressobj",
+    "gzip.decompress",
+    "bz2.decompress", "lzma.decompress",
+    "builtins.compile",
+    "types.FunctionType", "types.CodeType",
+    "dill._create_function", "dill.loads",
+    "cloudpickle.loads",
+})
+
+
 class OpcodeEmulator:
     MAX_STREAMS = 8
     MAX_DISASSEMBLY = 1000
     TAINT_BUDGET_OPS = 50000  # default; override via __init__
+    MAX_BINBYTES_PAYLOAD = 64 * 1024  # P0-16b-2: лимит payload для сканера констант
 
     def __init__(self, taint_budget_ops: int | None = None) -> None:
         if (
@@ -214,8 +243,23 @@ class OpcodeEmulator:
             stack.append(arg)
             t_push(Taint.CLEAN)
         elif name in _PUSH_OBJ:
-            stack.append(_OBJ)
+            # P0-16b-1: BINBYTES* кладут сырые байты (payload), не _OBJ —
+            # иначе REDUCE не видит data-plane-аргумент.
+            if name in ("BINBYTES", "SHORT_BINBYTES", "BINBYTES8") and isinstance(arg, (bytes, bytearray)):
+                stack.append(bytes(arg))
+                # P0-16b-2: эмитим payload для сканера констант (D1/D2).
+                # Лимит: не тащим в events гигантские bytes (torch-тензоры).
+                if len(arg) <= self.MAX_BINBYTES_PAYLOAD:
+                    res.events.append(OpcodeEvent(
+                        name, pos, payload=bytes(arg),
+                    ))
+            else:
+                stack.append(_OBJ)
             t_push(Taint.CLEAN)
+        elif name in _PUSH_UNKNOWN:
+            # P0-16a: резолв отложен на целевой unpickler → taint неизвестен
+            stack.append(_OBJ)
+            t_push(Taint.UNKNOWN)
         elif name == "MARK":
             stack.append(_MARK)
             # MARK — сентинел в stack, в taint-стеке его нет (синхронизация
@@ -352,6 +396,21 @@ class OpcodeEmulator:
                     "REDUCE_RETURN", pos, reduce_return=reduce_return,
                     taint=t_reduce,
                 ))
+            # P0-16b-1: data-plane exec — payload в аргументе, не в опкоде.
+            # (a) callable из DATA_PLANE_CALLABLES + args = bytes/bytearray;
+            # (b) callable из DATA_PLANE_CALLABLES + tainted args (UNKNOWN+)
+            #     — результат предыдущего REDUCE, payload уже «внутри».
+            if isinstance(callable_, str) and callable_ in DATA_PLANE_CALLABLES:
+                if isinstance(args, (bytes, bytearray)):
+                    res.events.append(OpcodeEvent(
+                        "DATA_PLANE_EXEC", pos, module_attr=callable_,
+                        taint=Taint.HARD,
+                    ))
+                elif t_args >= Taint.UNKNOWN:
+                    res.events.append(OpcodeEvent(
+                        "DATA_PLANE_EXEC", pos, module_attr=callable_,
+                        taint=Taint.HARD,
+                    ))
         elif name == "BUILD":
             if state.get("last_was_reduce"):
                 res.reduce_build_count += 1
@@ -407,7 +466,38 @@ class OpcodeEmulator:
                 t_pop()
             stack.append(_OBJ)
             t_push(Taint.CLEAN)
-        # PROTO / FRAME / STOP — без изменений стека
+        elif name in _STR_CONCAT_OPCODES:
+            if name == "BUILD_STRING" and isinstance(arg, int) and arg > 0:
+                t_items = t_drain(arg)
+                for _ in range(arg):
+                    if stack:
+                        stack.pop()
+                stack.append("")
+                t_push(max_taint(*t_items) if t_items else Taint.CLEAN)
+            else:
+                t_right = t_pop()
+                t_left = t_pop()
+                for _ in range(2):
+                    if stack:
+                        stack.pop()
+                stack.append("")
+                t_push(max_taint(t_left, t_right))
+        elif name in _SLICE_OPCODES:
+            n_args = {"SLICE1": 1, "SLICE2": 2, "SLICE3": 3}[name]
+            t_args = t_drain(n_args)
+            for _ in range(n_args):
+                if stack:
+                    stack.pop()
+            t_obj = t_pop() if stack else Taint.CLEAN
+            if stack:
+                stack.pop()
+            stack.append(_OBJ)
+            t_push(max_taint(t_obj, *t_args) if t_args else t_obj)
+        elif name in ("PROTO", "FRAME", "STOP"):
+            pass  # без изменений стека
+        else:
+            res.events.append(OpcodeEvent(name, pos, anomaly="unknown_opcode"))
+            res.parse_errors.append(f"unknown opcode {name} at {pos}")
 
     def _resolve_reduce_return(
             self, callable_: Any, args: Any, pos: int, res: EmulatorResult,
