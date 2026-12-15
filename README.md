@@ -15,7 +15,7 @@
 - **Magic bytes detection** (`MagicCheck`) — быстрая классификация формата (GGUF, HDF5, TFLite, GGML, ZIP, pickle) до `hash`
 - **Статический анализ pickle** без выполнения: эмулятор стека (OpcodeEmulator), резолв STACK_GLOBAL/INST/OBJ через memo (CVE-2025-71325)
 - Контейнеры: ZIP/TAR/GZIP/NPY, рекурсия, бюджет распаковки (защита от Zip Bomb)
-- RuleEngine: hard/soft blocklist + контекстные правила (reduce_chain, many_reduces, dynamic_global, multi_stream_global)
+- RuleEngine: hard/soft blocklist + контекстные правила (reduce_chain, many_reduces, dynamic_global)
 - **Политики**: strict / balanced (дефолт) / permissive
 - Карантин подозрительных файлов с метаданными
 - **Прогресс-бар с ETA**, общим прогрессом по всем файлам, скоростью текущей проверки
@@ -126,7 +126,8 @@ auditllm list --json
 ```
 
 Показывает: имя, размер, наличие на диске, в эталоне ли, статусы проверок, **Time**, дата последней проверки.  
-**Сортировка:** здоровые → не в эталоне → мёртвые.
+**Сортировка:** здоровые → не в эталоне → мёртвые.  
+**P0-18b':** `summary.etalon_verified` (JSON) + warning в **`stderr`** при `--json`, если подпись эталона не совпадает (HMAC — один `hmac.new` на JSON эталона, без пересчёта хешей файлов; `in_etalon` при этом — по unverified, с индикатором).
 
 ### `inbox` — что лежит в папке сейчас
 
@@ -136,7 +137,8 @@ auditllm inbox --new-only    # только непроверенные
 auditllm inbox --json
 ```
 
-Показывает: имя, размер, статус в реестре, в эталоне ли. **Сортировка:** verified → modified → new.
+Показывает: имя, размер, статус в реестре, в эталоне ли. **Сортировка:** verified → modified → new.  
+**P0-18b':** `summary.etalon_verified` + warning в `stderr` при `--json` (как в `list`).
 
 ### `inspect` — ручной анализ (без сохранения)
 
@@ -172,14 +174,17 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
    - `sink_taint` — tainted-значение достигло `BUILD`/`SETITEM`/`OBJ`/`INST`;
    - `build_unknown_state` — `BUILD` на класс вне `SAFE_GLOBALS` с tainted state;
    - `reduce_chain` / `reduce_chain_soft` — `REDUCE` на hard/soft-global (только если **достиг** стока);
-   - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке (обфускация).
+   - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке (обфускация; `critical` при достигнутом tainted-стоке — C1);
+   - `parse_error_fail_closed` / `memo_miss_fail_closed` / `unknown_opcode_fail_closed` — рассинхрон эмулятора с CPython (fail-closed);
+   - `data_plane_exec` — payload в данных (`pickle.loads(marshal.loads(...))` и т.п.);
+   - `container_path_traversal` — path traversal в ZIP/TAR (`../`, абсолютные пути).
 
 2. **`warnings[]` — отфильтровать шум.** Для легитимных torch-моделей **ожидаемы**:
    - `soft_major` — `torch.*`/`numpy.*`/`subprocess.*` (модуль опасен, но **вызов** легитимен: `_rebuild_tensor_v2`, `HalfStorage`);
    - `many_reduces` — 100+ `REDUCE` (норма для state_dict с сотнями тензоров);
    - `unknown_import` — `collections.OrderedDict` и т.п. (minor, не в allowlist);
-   - `truncated_stream` / `budget_exceeded` — **защита** (файл > 50 MB stream / > 200 MB unpack), **не** «баг»;
-   - `memo_miss` — `BINGET` неизвестного слота (возможна обфускация, но часто — артефакт truncation).
+   - `truncated_stream` / `budget_exceeded` — **fail-closed** (V1a): `major` → `fail` в `balanced`/`permissive`; это защита (файл > 50 MB stream / > 200 MB unpack), но вердикт — **fail**;
+   - `memo_miss` — **теперь `critical`** (`memo_miss_fail_closed`, `dangerous[]`): `BINGET` неизвестного слота (рассинхрон эмулятора с CPython).
 
 3. **`inspect --disasm` — точечный grep по опасным global.** Точный вариант (с `\b` и `grep -v`, иначе сотни ложных строк).
    **В zsh/CLI** pipe работает; **в `auditllm shell` — нет** (используй `--search PATTERN`; pipe-токены попадают в пути и дают `file_not_found`):
@@ -308,7 +313,28 @@ Finding формируется **не** по факту присутствия �
 
 **Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже).
 
-**Бюджет taint-анализа** (`context["pickle_taint_budget_ops"]`, дефолт `10000`): при исчерпании — **fail-closed** (`unknown`/`major`), поток **не** пропускается. Защита от «удлинения потока» обфускатором.
+**Python 3.14:** `pickletools.genops` урезан (68 опкодов; `BINARY_ADD`/`SLICE*`/`BUILD_STRING`/`BINBYTES8`/`SHORT_BINUNICODE` MISSING). `_pickle.loads` их **видит**. `PickleCheck.run` на `BINBYTES8`-payload → `parse_error_fail_closed` (fail-closed, безопасно; `_process`-юниты работают).
+
+**No-op / отменено (P0):**
+- 17a: хвост после `STOP` — не-pickle → `genops` падает → `parse_errors` → `parse_error_fail_closed` (15); валидный pickle → `MULTI_STREAM` (major). Отдельной правки не требуется.
+- 18a: `promote` без `--force` fail не добавляет (`skipped_fail` — уже); `--force` — осознанное действие; `trust`-порог неприменим (нет `repo_id`; `check_trust` — сеть; `init`/`promote` — локальные).
+- V1a-расширение на не-`SAFE` глобалы **отменено**: `numpy.array` → `UNKNOWN` + не в `SAFE_GLOBALS` дал бы ложный `data_plane_exec` на `legit_import.pkl`.
+- `7z` — не поддерживается (`7z_not_supported`), path traversal не проверяется (нет stdlib);
+- D3 (base64/zlib-декодирование `BINBYTES`) — не сделано (калибровка на легитимных);
+- `pickle_max_stream_bytes` в context — не добавлен (backlog 3.5);
+- symlink/hardlink в TAR — отсеяны `isfile()` (`isreg()`), не читаются (17b); отдельного warning нет.
+
+**Граница вердикта (важно):** вердикт — **не гарантия безопасности**. Формулировка точная: «в видимой части потока, в пределах модели эмулятора, известных гаджетов не найдено». Что **не** видно статике:
+- **тела `__setstate__`/`__init__`/`__reduce__`** классов потребителя (легитимный `__main__`-класс с `os.system(state)` при чистом state → `dangerous[]` пуст);
+- **вложенная загрузка/eval в хосте после вердикта** (`jsonpickle.decode`, `eval(config_string)`, `__reduce_ex__` с фолбэком);
+- **межпоточное состояние процесса** (`sys.modules`/monkeypatch — «злая пара» из двух чистых стримов);
+- **разрешение имён целевым unpickler'ом** (`find_class` override, `copyreg.dispatch_table`, кастомные unpickler'ы torch/dill/cloudpickle).
+
+**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный.
+
+**memo — на поток**, не глобально: `BINGET` видит только memo своего потока; межпоточный `memo` не моделируется (multi-stream — отдельные потоки, агрегация по файлу).
+
+**Бюджет taint-анализа** (`context["pickle_taint_budget_ops"]`, дефолт `50000`): при исчерпании — **fail-closed** (`unknown`/`major`), поток **не** пропускается. Защита от «удлинения потока» обфускатором.
 
 **Архитектура:**
 
@@ -320,14 +346,18 @@ Finding формируется **не** по факту присутствия �
 | `VerdictAggregator` | сборка `CheckResult` с учётом политики |
 
 **Контекстные правила:**
-- `reduce_chain` — `REDUCE` на hard-blocked global → `critical`
+- `reduce_chain` — `REDUCE` на hard-blocked global → `critical`, **только если достиг стока** (S2b-3; иначе `os.system` за `POP` давал ложный critical)
 - `reduce_chain_soft` — `REDUCE` на soft global → `major`
 - `many_reduces` — `>2 REDUCE` в потоке → `major`
 - `reduce_build` — `REDUCE → BUILD` строго подряд (типичный паттерн `__reduce__`-эксплойта) → `major`
-- `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке → `critical` (balanced/strict), `minor` (permissive)
-- `multi_stream_global` — `STACK_GLOBAL` во втором потоке → `critical`
+- `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток (C1); иначе `minor` в `permissive` (P0-15)
+- (P0-15) `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются (стек не рассинхронизируется; совместимость 3.12/3.13; 3.14 `genops` урезан)
+- (P0-16a) `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler)
+- (P0-16b-1) `data_plane_exec` — `pickle.loads`/`marshal.loads`/`codecs.decode`/`zlib.decompress`/`compile`/`types.FunctionType`/`dill._create_function`/… + bytes/tainted args → `critical`
+- (P0-16b-2) `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic (D1/D2) → `major`
+- (P0-17b) `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
 
-**Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2026-3490): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
+**Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2025-71325): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
 - `reduce_return_hard_block` — гаджет вернул `HARD_BLOCK` (например, pkgutil.resolve_name("os:system") → os.system) → `critical`
 - `reduce_return_soft_major` / `reduce_return_soft_minor` / `reduce_return_unknown_import` — аналогично прямым аналогам
 
@@ -346,13 +376,13 @@ Finding формируется **не** по факту присутствия �
 
 **CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
-**Исключение для fail-closed:** `taint_budget_exhausted` (`major`) в `balanced` даёт **`fail`**, а не `warn` — иначе fail-closed обесценивается (V1a).
+**Исключение для fail-closed (V1a):** коды, которые **не даунгрейдятся** политикой (fail в `balanced`/`permissive`): `taint_budget_exhausted`, `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `truncated_stream`, `budget_exceeded`, `container_duplicate_member` (major-носители); `container_path_traversal` — `critical` → fail во всех политиках.
 
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
-- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`
-- `warnings[]` — `major`/`minor` findings + `parse_error` / `cancelled` / `truncated_stream` / `budget_exceeded` / `taint_budget_exhausted`; **что искать** — см. «Ручная проверка pickle: что искать» выше
+- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`; **(P0-15/16/17)** `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `container_path_traversal`
+- `warnings[]` — `major`/`minor` findings + `cancelled` / `taint_budget_exhausted` / `nested_pickle_possible` / `nested_marshal_possible` / `container_duplicate_member`; `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); **что искать** — см. «Ручная проверка pickle: что искать» выше
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
