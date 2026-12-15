@@ -24,6 +24,11 @@ _FAIL_CLOSED_CODES: frozenset[str] = frozenset({
     "memo_miss_fail_closed",
     "unknown_opcode_fail_closed",
     "data_plane_exec",
+    # P0-17c: обрезанный/недораспакованный поток — fail-closed
+    "truncated_stream",
+    "budget_exceeded",
+    # P0-17b (C): дубликат имени в ZIP — fail-closed (major + V1a)
+    "container_duplicate_member",
 })
 
 

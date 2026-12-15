@@ -377,3 +377,114 @@ def test_pickle_loads_without_payload_keeps_soft_major():
     findings = _findings(ev)
     soft = [f for f in findings if f.code == "soft_major"]
     assert soft, findings
+
+
+def test_zip_path_traversal_critical(tmp_path):
+    """P0-17b (A): ZIP с ../evil.pkl → container_path_traversal (critical, fail)."""
+    import zipfile
+    z = tmp_path / "trav.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("../evil.pkl", b"\x80\x04.")
+    r = PickleCheck().run(z, context={"pickle_policy": "balanced"})
+    assert r.status == "fail", r
+    assert any(
+        d.get("type") == "container_path_traversal"
+        for d in r.details.get("dangerous", [])
+    ), r.details.get("dangerous")
+
+
+def test_zip_abs_path_traversal_critical(tmp_path):
+    """P0-17b (A): ZIP с абсолютным путём → container_path_traversal."""
+    import zipfile
+    z = tmp_path / "abs.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("/etc/evil.pkl", b"\x80\x04.")
+    r = PickleCheck().run(z, context={"pickle_policy": "permissive"})
+    assert r.status == "fail", r
+    assert any(
+        d.get("type") == "container_path_traversal"
+        for d in r.details.get("dangerous", [])
+    )
+
+
+def test_zip_duplicate_member_fail_closed(tmp_path):
+    """P0-17b (C): ZIP с дубликатом имени → container_duplicate_member (major, fail)."""
+    import zipfile
+    z = tmp_path / "dup.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("a.pkl", b"\x80\x04.")
+        zf.writestr("a.pkl", b"\x80\x04.")  # дубликат
+    r = PickleCheck().run(z, context={"pickle_policy": "balanced"})
+    assert r.status == "fail", r
+    assert any(
+        w.get("type") == "container_duplicate_member"
+        for w in r.details.get("warnings", [])
+    ) or any(
+        d.get("type") == "container_duplicate_member"
+        for d in r.details.get("dangerous", [])
+    )
+
+
+def test_tar_path_traversal_critical(tmp_path):
+    """P0-17b (A): TAR с ../../etc/passwd → container_path_traversal (critical)."""
+    import tarfile, io
+    t = tmp_path / "trav.tar"
+    with tarfile.open(t, "w") as tf:
+        info = tarfile.TarInfo("../../etc/passwd")
+        data = b"x"
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    r = PickleCheck().run(t, context={"pickle_policy": "balanced"})
+    assert r.status == "fail", r
+    assert any(
+        d.get("type") == "container_path_traversal"
+        for d in r.details.get("dangerous", [])
+    )
+
+
+def test_tar_dot_slash_ok(tmp_path):
+    """P0-17b: ./model.pkl (легитимный tar -czf) — НЕ path traversal."""
+    import tarfile, io
+    t = tmp_path / "ok.tar"
+    with tarfile.open(t, "w") as tf:
+        info = tarfile.TarInfo("./model.pkl")
+        data = b"\x80\x04."
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    r = PickleCheck().run(t, context={"pickle_policy": "balanced"})
+    assert not any(
+        d.get("type") == "container_path_traversal"
+        for d in r.details.get("dangerous", [])
+    ), r.details.get("dangerous")
+
+
+def test_truncated_stream_fail_closed(tmp_path):
+    """P0-17c: truncated_stream → major + _FAIL_CLOSED_CODES → fail в balanced."""
+    from auditllm.checks.pickle_scan.container_walker import ContainerWalker
+    # Прямой walker с маленьким лимитом — быстрее, чем 50 MB
+    p = tmp_path / "big.pkl"
+    p.write_bytes(b"\x80\x04" + b"x" * 200)
+    w = ContainerWalker(max_stream_bytes=100)
+    walk = w.walk(p)
+    assert any(x.get("type") == "truncated_stream" for x in walk.warnings), walk.warnings
+
+
+def test_budget_exceeded_fail_closed(tmp_path):
+    """P0-17c: budget_exceeded → major + fail-closed."""
+    import zipfile
+    z = tmp_path / "many.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        for i in range(20):
+            zf.writestr(f"f{i}.pkl", b"\x80\x04" + b"x" * 1000)
+    from auditllm.checks.pickle_scan.container_walker import ContainerWalker
+    w = ContainerWalker(budget_mb=0)  # 0 МБ → сразу exceeded
+    walk = w.walk(z)
+    assert any(x.get("type") == "budget_exceeded" for x in walk.warnings), walk.warnings
+
+
+def test_truncated_stream_status_fail_closed():
+    """P0-17c: Finding(major, truncated_stream) → fail в balanced/permissive."""
+    from auditllm.checks.pickle_scan.rules import Finding
+    f = Finding(severity="major", code="truncated_stream", message="x")
+    assert VerdictAggregator()._status_for("balanced", [], [f], []) == "fail"
+    assert VerdictAggregator()._status_for("permissive", [], [f], []) == "fail"

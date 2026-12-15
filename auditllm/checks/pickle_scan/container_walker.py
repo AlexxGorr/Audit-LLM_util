@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import io
+import os
 import tarfile
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Callable
@@ -174,6 +176,11 @@ class ContainerWalker:
             with zipfile.ZipFile(stream) as zf:
                 names = zf.namelist()
                 self._record_inner_files(result, names)
+                # P0-17b: дубликаты имён — локальный заголовок может отличаться
+                # от центральной директории; zf.open вернёт последний, а
+                # распаковщик потребителя — первый → рассинхрон «что читаем».
+                name_counts = Counter(names)
+                seen_dupes: set[str] = set()
                 for name in names:
                     if self._budget_exhausted:
                         break
@@ -183,6 +190,29 @@ class ContainerWalker:
                         })
                         return
                     if name.endswith("/"):
+                        continue
+                    # P0-17b: path traversal — нормализуем и проверяем выход за корень.
+                    # './model.pkl' → 'model.pkl' (OK); '../evil' / '/etc/x' → отказ.
+                    norm = os.path.normpath(name)
+                    if norm == ".." or norm.startswith(".." + os.sep) or os.path.isabs(norm):
+                        result.warnings.append({
+                            "type": "container_path_traversal",
+                            "message": f"{inner_path}!{name}: path traversal ({norm})",
+                            "pos": -1,
+                        })
+                        continue
+                    if name_counts[name] > 1:
+                        if name in seen_dupes:
+                            continue
+                        seen_dupes.add(name)
+                        result.warnings.append({
+                            "type": "container_duplicate_member",
+                            "message": (
+                                f"{inner_path}!{name}: duplicate member "
+                                f"({name_counts[name]}x in central directory)"
+                            ),
+                            "pos": -1,
+                        })
                         continue
                     try:
                         with zf.open(name) as inner:
@@ -256,6 +286,17 @@ class ContainerWalker:
                     if self._budget_exhausted:
                         break
                     if not member.isfile():
+                        # symlink/hardlink/dir уже отсеяны isfile(); не читаем.
+                        continue
+                    # P0-17b: path traversal — та же нормализация, что в ZIP.
+                    # './model.pkl' → 'model.pkl' (OK); '../evil' / '/etc/x' → отказ.
+                    norm = os.path.normpath(member.name)
+                    if norm == ".." or norm.startswith(".." + os.sep) or os.path.isabs(norm):
+                        result.warnings.append({
+                            "type": "container_path_traversal",
+                            "message": f"{inner_path}!{member.name}: path traversal ({norm})",
+                            "pos": -1,
+                        })
                         continue
                     if cancel_check and cancel_check():
                         result.warnings.append({

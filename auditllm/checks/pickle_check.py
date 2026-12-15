@@ -71,11 +71,46 @@ class PickleCheck(Check):
 
         duration_ms = int((time.monotonic() - start) * 1000)
 
+        # P0-17b/17c: контейнерные аномалии → Finding (не только warnings[]).
+        # fail-closed: path traversal — critical (A); дубликат/truncated/budget —
+        # major + _FAIL_CLOSED_CODES (C/V1a). Собираем ДО early-return, иначе
+        # «ZIP с ../evil без pickle» дал бы warn вместо fail.
+        _CONTAINER_CRITICAL = frozenset({"container_path_traversal"})
+        _CONTAINER_MAJOR_FAIL_CLOSED = frozenset({
+            "container_duplicate_member",
+            "truncated_stream",
+            "budget_exceeded",
+        })
+        container_findings: list[Finding] = []
+        # warnings, которые уже превращены в Finding — не дублируем в warnings[]
+        consumed_warning_types: set[str] = set()
+        for w in walk.warnings:
+            wtype = w.get("type", "")
+            if wtype in _CONTAINER_CRITICAL:
+                container_findings.append(Finding(
+                    severity="critical",
+                    code=wtype,
+                    message=w.get("message", wtype),
+                    pos=w.get("pos", -1),
+                ))
+                consumed_warning_types.add(wtype)
+            elif wtype in _CONTAINER_MAJOR_FAIL_CLOSED:
+                container_findings.append(Finding(
+                    severity="major",
+                    code=wtype,
+                    message=w.get("message", wtype),
+                    pos=w.get("pos", -1),
+                ))
+                consumed_warning_types.add(wtype)
+
         if not walk.streams:
             return self._verdict.build(
-                findings=[],
+                findings=container_findings,
                 ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
-                parse_warnings=list(walk.warnings) or [{
+                parse_warnings=[
+                                   w for w in walk.warnings
+                                   if w.get("type", "") not in consumed_warning_types
+                               ] or [{
                     "type": "no_pickle_stream",
                     "message": "no pickle-like stream found in container",
                     "pos": -1,
@@ -90,8 +125,11 @@ class PickleCheck(Check):
                 },
             )
 
-        all_findings = []
-        parse_warnings: list[dict] = list(walk.warnings)
+        all_findings = list(container_findings)
+        parse_warnings: list[dict] = [
+            w for w in walk.warnings
+            if w.get("type", "") not in consumed_warning_types
+        ]
         reduce_total = 0
         stream_total = 0
         disassembly: list[dict] = []
