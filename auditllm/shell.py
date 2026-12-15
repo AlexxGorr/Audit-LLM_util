@@ -224,7 +224,7 @@ class AuditShell:
         as_json = "--json" in args
         show_all = "--all" in args
         code = cmd_list(
-            self.config, self.logger,
+            self.config, self.logger, self.key,
             as_json=as_json, show_all=show_all,
         )
         if code != 0:
@@ -234,7 +234,8 @@ class AuditShell:
         """inbox [--new-only] [--json]"""
         as_json = "--json" in args
         new_only = "--new-only" in args
-        code = cmd_inbox(self.config, self.logger, as_json=as_json, new_only=new_only)
+        code = cmd_inbox(self.config, self.logger, self.key,
+                         as_json=as_json, new_only=new_only)
         if code != 0:
             print(f"⚠️  inbox завершился с кодом {code}")
 
