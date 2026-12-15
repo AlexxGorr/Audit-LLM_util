@@ -229,6 +229,26 @@ def cmd_init(
         exclude_ext=config.exclude_ext,
         cancel_check=cancel_check,
     )
+    # P0-18c: pickle-аудит не выполнялся — все файлы skip (нет .pkl/.pt/.bin).
+    # Нормально для .gguf/.safetensors; предупреждаем, что pickle не проверен.
+    if results:
+        pickle_results = [
+            checks_res.get("pickle")
+            for checks_res in results.values()
+            if checks_res.get("pickle") is not None
+        ]
+        if pickle_results and all(r.status == "skip" for r in pickle_results):
+            n = len(results)
+            msg = (
+                f"⚠️  pickle-аудит не выполнялся: все {n} файл(ов) — skip "
+                f"(нет .pkl/.pt/.bin в папке). Это нормально для "
+                f".gguf/.safetensors; при audit pickle-файлы будут проверены."
+            )
+            print(msg)
+            logger.warning("pickle_not_scanned", extra={"extra_data": {
+                "files": n,
+                "hint": "все pickle-проверки skip — нет pickle-файлов в models_dir",
+            }})
     for path, checks_res in results.items():
         hash_res = checks_res.get("hash")
         if hash_res and hash_res.status == "warn":
