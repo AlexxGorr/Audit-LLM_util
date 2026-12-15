@@ -345,8 +345,8 @@ def list_models(
     проходили проверку, включая отсутствующие на диске сейчас.
     Для просмотра того, что лежит в папке сейчас — команда inbox.
     """
-    config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
-    raise typer.Exit(cmd_list(config, logger, as_json=as_json, show_all=show_all))
+    config, logger, key = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
+    raise typer.Exit(cmd_list(config, logger, key, as_json=as_json, show_all=show_all))
 
 
 # ─── report ─────────────────────────────────────────────
@@ -503,14 +503,14 @@ def inbox(
     Источник — файловая система. Показывает, что лежит в папке сейчас,
     и связывает с реестром (models_state.json).
     """
-    config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
+    config, logger, key = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
     if min_size != 1 * 1024 * 1024:
         config.min_size = min_size
     if include_ext:
         config.include_ext = set(include_ext)
     if exclude_ext:
         config.exclude_ext = set(exclude_ext)
-    raise typer.Exit(cmd_inbox(config, logger, as_json=as_json, new_only=new_only))
+    raise typer.Exit(cmd_inbox(config, logger, key, as_json=as_json, new_only=new_only))
 
 
 # ─── inspect ────────────────────────────────────────────

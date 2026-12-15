@@ -731,14 +731,46 @@ def cmd_etalon_update(
     return 0
 
 
+def _load_etalon_for_view(
+    config: Config,
+    key: bytes | None,
+    logger: logging.Logger,
+) -> tuple[dict, bool]:
+    """P0-18b': эталон для list/inbox — verified, с fallback на unverified.
+
+    Возвращает (etalon, etalon_verified).
+    HMAC-проверка дешёвая (один hmac.new на JSON эталона, не O(файлов)).
+    При ошибке подписи — не падаем (list/inbox информационные), но
+    помечаем etalon_verified=False и пишем warning.
+    """
+    if key is None:
+        logger.warning("etalon_key_missing", extra={"extra_data": {
+            "path": str(config.etalon_path),
+            "hint": "key не передан — эталон не проверен (fallback unverified)",
+        }})
+        return load_hashes_unverified(config.etalon_path), False
+    try:
+        return load_hashes_verified(config.etalon_path, key), True
+    except FileNotFoundError:
+        return {}, True  # эталона нет — не «подмена», просто пусто
+    except (EtalonSignatureError, EtalonCorruptedError) as e:
+        logger.warning("etalon_unverified_for_view", extra={"extra_data": {
+            "path": str(config.etalon_path),
+            "error": str(e),
+            "hint": "Эталон не проверен (подпись/формат). Запусти auditllm audit.",
+        }})
+        return load_hashes_unverified(config.etalon_path), False
+
+
 def cmd_list(
     config: Config,
     logger: logging.Logger,
+    key: bytes | None = None,
     as_json: bool = False,
     show_all: bool = False,
 ) -> int:
     state = load_state(config.state_path)
-    etalon = load_hashes_unverified(config.etalon_path)
+    etalon, etalon_verified = _load_etalon_for_view(config, key, logger)
     if not state:
         logger.warning("state_not_found_for_list", extra={"extra_data": {
             "path": str(config.state_path),
@@ -796,7 +828,15 @@ def cmd_list(
         "absent": len(models) - present_count,
         "in_etalon": sum(1 for m in models if m["in_etalon"]),
         "not_in_etalon": sum(1 for m in models if not m["in_etalon"]),
+        "etalon_verified": etalon_verified,
     }
+
+    if not etalon_verified:
+        # P0-18b': --json должен быть чистым JSON (CI/CD). Warning — в stderr;
+        # в stdout — только при табличном выводе (не ломает json.loads).
+        msg = ("⚠️  Эталон не проверен (подпись не совпадает или формат битый). "
+               "in_etalon может быть недостоверен. Запусти: auditllm audit")
+        print(msg, file=sys.stderr) if as_json else print(msg)
 
     if as_json:
         _print_list_json(config.models_dir, models, summary)
@@ -809,6 +849,7 @@ def cmd_list(
 def cmd_inbox(
     config: Config,
     logger: logging.Logger,
+    key: bytes | None = None,
     as_json: bool = False,
     new_only: bool = False,
 ) -> int:
@@ -826,7 +867,7 @@ def cmd_inbox(
         exclude_ext=config.exclude_ext,
     )
     state = load_state(config.state_path)
-    etalon = load_hashes_unverified(config.etalon_path)
+    etalon, etalon_verified = _load_etalon_for_view(config, key, logger)
 
     models = []
     for file_path in files:
@@ -867,7 +908,13 @@ def cmd_inbox(
         "total_size_human": format_size(sum(m["size"] for m in models)),
         "in_etalon": sum(1 for m in models if m["in_etalon"]),
         "not_in_etalon": sum(1 for m in models if not m["in_etalon"]),
+        "etalon_verified": etalon_verified,
     }
+
+    if not etalon_verified:
+        msg = ("⚠️  Эталон не проверен (подпись не совпадает или формат битый). "
+               "in_etalon может быть недостоверен. Запусти: auditllm audit")
+        print(msg, file=sys.stderr) if as_json else print(msg)
 
     if as_json:
         _print_inbox_json(config.models_dir, models, summary)
