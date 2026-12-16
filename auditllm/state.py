@@ -52,6 +52,8 @@ def build_state(results: dict, models_dir: Path) -> dict:
                     "warnings_count": len(details.get("warnings", [])),
                     "reduce_count": details.get("reduce_count", 0),
                     "inner_files": details.get("inner_files", [])[:10],
+                    # P0-hotfix-label: различать fail critical vs fail-closed
+                    "fail_reason": details.get("fail_reason"),
                 }
                 if "note" in details:
                     summary["note"] = details["note"]

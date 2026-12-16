@@ -391,6 +391,8 @@ Finding формируется **не** по факту присутствия �
 - `container_truncated` — бюджет/лимит исчерпан
 - `reduce_count`, `reduce_build_count`, `stream_count`, `disassembly` (лимит 1000 опкодов)
 
+**Статусы pickle (`[!]` vs `[!~]`):** `[!]` — `fail` от `critical` (`dangerous[]` непуст); `[!~]` — `fail` **fail-closed** от `major` + V1a (`truncated_stream`/`budget_exceeded`/`taint_budget_exhausted`/`parse_error_fail_closed`/…; `dangerous[]` пуст). `list`/`report`/`--findings` различают их; легенда — под таблицей `list`.
+
 **Пример:**
 ```bash
 auditllm inspect model.pth --json
