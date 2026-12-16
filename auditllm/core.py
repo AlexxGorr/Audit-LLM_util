@@ -830,6 +830,11 @@ def cmd_list(
             "file_duration_ms": entry.get('file_duration_ms', 0),
             "checks": checks_status,
             "in_etalon": in_etalon,
+            # P0-hotfix-label: fail_reason для pickle (critical vs fail_closed)
+            "pickle_fail_reason": (
+                entry.get("checks", {}).get("pickle", {})
+                .get("details", {}).get("fail_reason")
+            ),
         })
 
     # 4.4: сортировка — здоровые сверху, требующие внимания внизу
@@ -1680,9 +1685,15 @@ def _print_findings_table(results: list) -> None:
 
         print(f"📄 {file_res['name']} ({file_res['size_human']})")
         print(f"   {file_res['path']}")
-        print(f"   pickle: [{_status_short(pickle_res.status)}] "
+        print(f"   pickle: [{_status_short(pickle_res.status, details.get('fail_reason'))}] "
               f"policy={details.get('policy', '?')} "
               f"findings={details.get('findings_count', 0)}")
+        if pickle_res.status == "fail":
+            fr = details.get("fail_reason")
+            if fr == "fail_closed":
+                print("   fail-closed: major + V1a (не critical; dangerous[] пуст)")
+            elif fr == "critical":
+                print("   critical: dangerous[] непуст — см. список ниже")
         print()
 
         by_sev: dict[str, list[dict]] = {"critical": [], "major": [], "minor": []}
@@ -1796,10 +1807,12 @@ def _print_details(details: dict):
             print(f"     {k}: {v}")
 
 
-def _status_short(status: str) -> str:
+def _status_short(status: str, fail_reason: str | None = None) -> str:
+    """Короткий статус. P0-hotfix-label: fail+critical -> '!'; fail+fail_closed -> '!~'."""
+    if status == "fail":
+        return "!~" if fail_reason == "fail_closed" else "!"
     return {
         "pass": "OK",
-        "fail": "!",
         "warn": "?",
         "skip": "--",
     }.get(status, "?")
@@ -1905,6 +1918,7 @@ def compute_checks_status(state_entry: dict | None, file_size: int) -> dict:
 STATUS_LABELS = {
     "pass": "[green][OK][/green]",
     "fail": "[red][!][/red]",
+    "fail_closed": "[orange3][!~][/orange3]",   # P0-hotfix-label: fail-closed
     "warn": "[yellow][?][/yellow]",
     "skip": "[dim][--][/dim]",
     "stale": "[yellow][~][/yellow]",
@@ -1975,7 +1989,12 @@ def _print_list_table(models_dir, models, summary):
         ]
         for name in check_names:
             status = m["checks"].get(name, "unknown")
-            row.append(STATUS_LABELS.get(status, status))
+            # P0-hotfix-label: fail + fail_reason=fail_closed -> [!~]
+            if (name == "pickle" and status == "fail"
+                    and m.get("pickle_fail_reason") == "fail_closed"):
+                row.append(STATUS_LABELS["fail_closed"])
+            else:
+                row.append(STATUS_LABELS.get(status, status))
         row.append(_format_duration_ms(m.get("file_duration_ms", 0)))
         row.append(_format_last_audit(m.get("last_audit")))
         table.add_row(*row)
@@ -2004,6 +2023,11 @@ def _print_list_table(models_dir, models, summary):
         tips.append("Добавь проверенные в эталон: auditllm promote (без пересканирования)")
 
     _print_tips(tips)
+    console.print(
+        "[dim]Статусы pickle: [OK] — pass; [?] — warn (major/minor); "
+        "[!] — fail (critical); [!~] — fail-closed (major, V1a: "
+        "truncated_stream/budget_exceeded/...); [--] — skip[/dim]"
+    )
 
 
 def _print_list_json(models_dir, models, summary):
@@ -2299,7 +2323,13 @@ def _print_report_table(results: list) -> None:
             details = check_res.get("details", {})
             duration = check_res.get("duration_ms", 0)
 
-            print(f"🔒 {check_name}: [{_status_short(status)}] — {message} ({duration} ms)")
+            fail_reason = details.get("fail_reason") if check_name == "pickle" else None
+            print(f"🔒 {check_name}: [{_status_short(status, fail_reason)}] — {message} ({duration} ms)")
+            if check_name == "pickle" and status == "fail":
+                if fail_reason == "fail_closed":
+                    print("     fail-closed: major + V1a (truncated_stream/budget_exceeded/...) — не critical")
+                elif fail_reason == "critical":
+                    print("     critical: dangerous[] непуст — см. inspect --findings")
             if details:
                 _print_details(details)
             print()

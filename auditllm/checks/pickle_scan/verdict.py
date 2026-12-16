@@ -69,6 +69,10 @@ class VerdictAggregator:
             "dangerous": dangerous,
             "warnings": warnings,
         }
+        # P0-hotfix-label: различать fail от critical vs fail от V1a-major
+        # (truncated_stream/budget_exceeded/...): [!] vs [!~].
+        if status == "fail":
+            details["fail_reason"] = "critical" if critical else "fail_closed"
 
         if status == "fail":
             return CheckResult(
