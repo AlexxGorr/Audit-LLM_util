@@ -488,3 +488,52 @@ def test_truncated_stream_status_fail_closed():
     f = Finding(severity="major", code="truncated_stream", message="x")
     assert VerdictAggregator()._status_for("balanced", [], [f], []) == "fail"
     assert VerdictAggregator()._status_for("permissive", [], [f], []) == "fail"
+
+
+def test_torch_tensor_blob_0x80_not_pickle(tmp_path):
+    """P0-hotfix: тензорный blob с 0x80-первым (не PROTO 2-5) — НЕ pickle."""
+    import zipfile
+    z = tmp_path / "model.pth"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("archive/data.pkl", b"\x80\x02ccollections\nOrderedDict\nq\x00.")
+        zf.writestr("archive/data/93847567034864", b"\x80\xdaL\xbe\xff\xcd\xab")
+        zf.writestr("archive/data/2", b"\x80?x?{?}")
+    r = PickleCheck().run(z, context={"pickle_policy": "balanced"})
+    dangerous = r.details.get("dangerous", [])
+    assert not any(
+        d.get("type") == "parse_error_fail_closed" for d in dangerous
+    ), dangerous
+
+
+def test_real_pickle_proto_4_still_detected(tmp_path):
+    """P0-hotfix: настоящий pickle PROTO 4 всё ещё сканируется."""
+    import zipfile
+    z = tmp_path / "real.pth"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("archive/data.pkl", b"\x80\x04N.")
+    r = PickleCheck().run(z, context={"pickle_policy": "balanced"})
+    assert r.details.get("stream_count", 0) >= 1, r.details
+
+
+def test_pickle_proto_1_still_detected(tmp_path):
+    """P0-hotfix: PROTO 1 (0x80 0x01) — валидный pickle, сканируется."""
+    import zipfile
+    z = tmp_path / "proto1.pth"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("archive/data.pkl", b"\x80\x01N.")
+    r = PickleCheck().run(z, context={"pickle_policy": "balanced"})
+    assert r.details.get("stream_count", 0) >= 1, r.details
+
+
+def test_tensor_blob_not_in_streams(tmp_path):
+    """P0-hotfix: ContainerWalker не отдаёт 0x80-без-PROTO blob в streams."""
+    import zipfile
+    from auditllm.checks.pickle_scan.container_walker import ContainerWalker
+    z = tmp_path / "model.pth"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("archive/data.pkl", b"\x80\x02N.")
+        zf.writestr("archive/data/93847567034864", b"\x80\xdaL\xbe\xff\xcd\xab")
+    walk = ContainerWalker().walk(z)
+    paths = [s.inner_path for s in walk.streams]
+    assert any("data.pkl" in p for p in paths), paths
+    assert not any("93847567034864" in p for p in paths), paths

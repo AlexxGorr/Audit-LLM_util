@@ -412,10 +412,17 @@ class ContainerWalker:
             result.inner_files.append(n)
 
     # ── эвристика «похоже на pickle» ───────────────────────────
+    # P0-hotfix: валидные PROTO-опкоды (0x80 + версия 2..5).
+    # 0x80 в первом байте без версии 2–5 — НЕ pickle (тензорные blob'ы
+    # torch.save случайно начинаются с 0x80: data/<id>).
+    _PICKLE_PROTO_BYTES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05")
+
     def _looks_like_pickle(self, head: bytes, inner_path: str) -> bool:
         if not head:
             return False
-        if head.startswith(PICKLE_MAGIC):
+        # PROTO 2–5: 0x80 + версия. «0x80 без версии» — ложный positive
+        # на тензорных blob'ах (data/<id>, data/2 в torch .ckpt/.pth).
+        if head[:2] in self._PICKLE_PROTO_BYTES:
             return True
         # протоколы 0/1: эвристика по первому байту, но только если имя намекает
         if any(inner_path.endswith(h) for h in PICKLE_NAME_HINTS):
