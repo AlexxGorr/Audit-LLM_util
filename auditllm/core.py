@@ -125,17 +125,26 @@ def print_report(diff: dict, results: dict) -> None:
         tbl.add_column("skip", justify="right", no_wrap=True, width=10)
         for check_name in sorted(agg):
             counts = agg[check_name]
+            fail_cell = f"[!] × {counts['fail']}" if counts["fail"] else "-"
             tbl.add_row(
                 check_name,
                 f"[OK] × {counts['pass']}" if counts["pass"] else "-",
-                f"[!] × {counts['fail']}" if counts["fail"] else "-",
+                fail_cell,
                 f"[?] × {counts['warn']}" if counts["warn"] else "-",
                 f"[--] × {counts['skip']}" if counts["skip"] else "-",
             )
         Console().print(tbl)
+        pickle_fc = agg.get("pickle", {}).get("fail_closed", 0)
+        if pickle_fc:
+            Console().print(
+                f"pickle: [!] × {agg['pickle']['fail']} — из них "
+                f"fail-closed × {pickle_fc} (major + V1a; не critical). "
+                f"critical: 0. fail — promote откажет без --force",
+                markup=False,
+            )
         print()
 
-    critical_failures, major_failures, warnings = _collect_issues(results)
+        critical_failures, major_failures, warnings = _collect_issues(results)
 
     if critical_failures:
         print("🚨 КРИТИЧНЫЕ ПРОБЛЕМЫ:")
@@ -400,11 +409,15 @@ def cmd_audit(
     for path, checks_res in results.items():
         for check_name, check_res in checks_res.items():
             if check_res.status == "fail":
-                logger.error("check_failed", extra={"extra_data": {
+                # P0-hotfix-label: fail_closed (major) — warning, critical — error
+                log_fn = (logger.error if check_res.severity == "critical"
+                          else logger.warning)
+                log_fn("check_failed", extra={"extra_data": {
                     "path": path,
                     "check": check_name,
                     "message": check_res.message,
                     "severity": check_res.severity,
+                    "fail_reason": (check_res.details or {}).get("fail_reason"),
                 }})
                 if check_res.severity == "critical":
                     critical_check_failed = True
@@ -544,7 +557,9 @@ def cmd_audit_file(
             }})
             break
 
-        if progress and check.name == "hash":
+        # P0-hotfix-label: per-check строки для всех проверок (как в run_checks),
+        # не только hash; fail_reason для pickle (fail_closed -> [~]).
+        if progress:
             progress.start_check(check.name)
 
         if not check.supports(file_path):
@@ -559,8 +574,9 @@ def cmd_audit_file(
             except Exception as e:
                 res = CheckResult(status="fail", message=f"Check crashed: {e}")
 
-        if progress and check.name == "hash":
-            progress.finish_check(status=res.status)
+        if progress:
+            fr = (res.details or {}).get("fail_reason") if check.name == "pickle" else None
+            progress.finish_check(status=res.status, fail_reason=fr)
 
         results[check.name] = res
 
@@ -922,7 +938,13 @@ def cmd_inbox(
 
     # 4.4: сортировка — verified сверху, new внизу
     REGISTRY_ORDER = {"verified": 0, "modified": 1, "new": 2}
-    models.sort(key=lambda m: (REGISTRY_ORDER.get(m["registry_status"], 9), m["path"]))
+    # P0-hotfix-label: сортировка как в list — в эталоне сверху,
+    # затем по registry_status (verified/modified/new), затем path.
+    models.sort(key=lambda m: (
+        0 if m["in_etalon"] else 1,
+        REGISTRY_ORDER.get(m["registry_status"], 9),
+        m["path"],
+    ))
 
     summary = {
         "total": len(models),
@@ -1227,6 +1249,8 @@ def cmd_promote(
     skipped_not_in_state = []
     skipped_no_hash = []
     skipped_already_in_etalon = []
+    # P0-hotfix-label: fail_reason для skipped_fail (critical vs fail_closed)
+    fail_reasons: dict[str, str] = {}
 
     for path in target_paths:
         entry = state.get(path)
@@ -1265,6 +1289,11 @@ def cmd_promote(
 
         if has_fail and not force:
             skipped_fail.append(path)
+            # P0-hotfix-label: сохранить fail_reason (critical vs fail_closed)
+            fr = (checks.get("pickle", {})
+                  .get("details", {}).get("fail_reason"))
+            if fr:
+                fail_reasons[path] = fr
             continue
 
         updated[path] = {"hash": hash_val, "size": size_val}
@@ -1282,17 +1311,26 @@ def cmd_promote(
         _print_skipped_lists(
             skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
+            fail_reasons=fail_reasons,
         )
         if not (added_clean or added_with_warn or added_forced):
-            print("   Нечего добавлять")
+            if skipped_fail:
+                print("   Все файлы пропущены (fail) — не добавлены")
+            else:
+                print("   Нечего добавлять")
         return 0
 
     total_added = len(added_clean) + len(added_with_warn) + len(added_forced)
     if total_added == 0:
-        print("Нечего добавлять в эталон")
+        # P0-hotfix-label: если всё пропущено по fail — не «Нечего добавлять»
+        if skipped_fail:
+            print("Все файлы пропущены (fail) — не добавлены")
+        else:
+            print("Нечего добавлять в эталон")
         _print_skipped_lists(
             skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
+            fail_reasons=fail_reasons,
         )
         return 0
 
@@ -1339,6 +1377,7 @@ def cmd_promote(
         _print_skipped_lists(
             skipped_fail, skipped_incomplete, skipped_not_in_state,
             skipped_no_hash, skipped_already_in_etalon,
+            fail_reasons=fail_reasons,
         )
 
     return 0
@@ -1372,12 +1411,20 @@ def _print_added_lists(added_clean, added_with_warn, added_forced):
 def _print_skipped_lists(
     skipped_fail, skipped_incomplete, skipped_not_in_state,
     skipped_no_hash, skipped_already_in_etalon,
+    fail_reasons: dict[str, str] | None = None,
 ):
-    """Печатает skipped-списки: всегда в столбик."""
+    """Печатает skipped-списки: всегда в столбик.
+
+    P0-hotfix-label: fail_reasons — {path: 'critical'|'fail_closed'};
+    показывается рядом с именем, чтобы отличить fail-closed от critical.
+    """
+    fail_reasons = fail_reasons or {}
     if skipped_fail:
         print(f"   ❌ Пропущены (fail, {len(skipped_fail)}):")
         for p in skipped_fail:
-            print(f"      - {p}")
+            fr = fail_reasons.get(p)
+            suffix = f" ({fr})" if fr else ""
+            print(f"      - {p}{suffix}")
         print(f"      Используй --force для принудительного добавления")
     if skipped_incomplete:
         print(f"   ⛔ Пропущены (неполная проверка, {len(skipped_incomplete)}):")
@@ -1921,7 +1968,7 @@ STATUS_LABELS = {
     "fail_closed": "[orange3][!~][/orange3]",   # P0-hotfix-label: fail-closed
     "warn": "[yellow][?][/yellow]",
     "skip": "[dim][--][/dim]",
-    "stale": "[yellow][~][/yellow]",
+    "stale": "[yellow][/][/yellow]",
     "unknown": "[dim][?][/dim]",
 }
 
@@ -2024,9 +2071,11 @@ def _print_list_table(models_dir, models, summary):
 
     _print_tips(tips)
     console.print(
-        "[dim]Статусы pickle: [OK] — pass; [?] — warn (major/minor); "
+        "Статусы pickle: [OK] — pass; [?] — warn (major/minor); "
         "[!] — fail (critical); [!~] — fail-closed (major, V1a: "
-        "truncated_stream/budget_exceeded/...); [--] — skip[/dim]"
+        "truncated_stream/budget_exceeded/...); [--] — skip; "
+        "[/] — stale (файл изменился после проверки)",
+        markup=False,
     )
 
 
@@ -2208,7 +2257,9 @@ def run_checks(
                     res = CheckResult(status='fail', message=f'Check crashed: {e}')
 
             if progress:
-                progress.finish_check(status=res.status)
+                # P0-hotfix-label: fail_reason для pickle (fail_closed -> [~])
+                fr = (res.details or {}).get("fail_reason") if check.name == "pickle" else None
+                progress.finish_check(status=res.status, fail_reason=fr)
 
             file_results[check.name] = res
             logger.debug('check_done', extra={'extra_data': {
@@ -2248,8 +2299,14 @@ def _aggregate_checks(results: dict) -> dict:
     for path, checks_res in results.items():
         for check_name, check_res in checks_res.items():
             if check_name not in agg:
-                agg[check_name] = {"pass": 0, "fail": 0, "warn": 0, "skip": 0}
+                agg[check_name] = {
+                    "pass": 0, "fail": 0, "fail_closed": 0, "warn": 0, "skip": 0,
+                }
             agg[check_name][check_res.status] += 1
+            if (check_res.status == "fail"
+                    and check_name == "pickle"
+                    and (check_res.details or {}).get("fail_reason") == "fail_closed"):
+                agg[check_name]["fail_closed"] += 1
     return agg
 
 

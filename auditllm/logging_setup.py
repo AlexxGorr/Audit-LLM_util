@@ -40,7 +40,9 @@ def setup_logger(log_path: Path, verbose: bool = False) -> logging.Logger:
     logger.addHandler(file_handler)
 
     console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
+    # P0-hotfix-label: INFO — в файл; в консоль — только WARNING+
+    # (шум scan_started/file_added/scan_finished уходит; verbose=True — INFO)
+    console_handler.setLevel(logging.DEBUG if verbose else logging.WARNING)
     console_handler.setFormatter(logging.Formatter(
         "%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%H:%M:%S",
