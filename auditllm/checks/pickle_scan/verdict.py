@@ -75,6 +75,18 @@ class VerdictAggregator:
             details["fail_reason"] = "critical" if critical else "fail_closed"
 
         if status == "fail":
+            if critical:
+                suggestion = (
+                    "⚠️ НЕ загружай файл: возможна RCE. "
+                    "Удали или проверь в песочнице (inspect --search)"
+                )
+            else:
+                suggestion = (
+                    "⚠️ fail-closed: major + V1a "
+                    "(truncated_stream/budget_exceeded/...) — не critical, "
+                    "но fail: promote откажет без --force. "
+                    "Проверь вручную: auditllm inspect <file> --findings"
+                )
             return CheckResult(
                 status="fail",
                 message=(
@@ -82,7 +94,7 @@ class VerdictAggregator:
                     f"{len(major)} major, {len(minor)} minor"
                 ),
                 severity=max_sev,
-                suggestion="⚠️ НЕ загружай файл: возможна RCE. Удали или проверь в песочнице (inspect --search)",
+                suggestion=suggestion,
                 details=details,
             )
 

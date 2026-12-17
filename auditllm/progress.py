@@ -102,8 +102,11 @@ class ProgressReporter:
         if self.use_tty:
             print('\r\033[K', end='')
 
-    def finish_check(self, status: str = "pass") -> None:
-        """Завершить текущую проверку."""
+    def finish_check(self, status: str = "pass", fail_reason: str | None = None) -> None:
+        """Завершить текущую проверку.
+
+        P0-hotfix-label: fail + fail_reason=fail_closed -> маркер [~] (не critical).
+        """
         if not self.enabled:
             return
 
@@ -117,19 +120,24 @@ class ProgressReporter:
             else:
                 dur_str = f"{check_elapsed:.1f}s"
 
-            marker = {
-                "pass": "✓",
-                "warn": "?",
-                "fail": "✗",
-                "skip": "-",
-            }.get(status, "?")
+            if status == "fail" and fail_reason == "fail_closed":
+                marker = "~"
+                status_display = "fail_cl"
+            else:
+                marker = {
+                    "pass": "✓",
+                    "warn": "?",
+                    "fail": "✗",
+                    "skip": "-",
+                }.get(status, "?")
+                status_display = status
 
             self._current_bytes = self._current_size
             # бар — только для hash
             if self.use_tty and self._current_check == "hash":
                 self._draw()
                 print()
-            print(f"  [{marker}] {self._current_check:<10} {status:<6} {dur_str:>8}")
+            print(f"  [{marker}] {self._current_check:<10} {status_display:<7} {dur_str:>8}")
             self._check_printed = True
             self._last_draw = time.monotonic()
         else:
