@@ -184,6 +184,15 @@ SAFE_GLOBALS: frozenset[str] = frozenset({
 })
 
 
+# P1-19b: reconstructor-глобалы — BUILD с tainted state → major
+# (reconstructor_tainted). Они в SAFE_GLOBALS (легитимны для copyreg),
+# но BUILD на них с tainted state — эксплуатация __setstate__/__new__.
+_RECONSTRUCTOR_GLOBALS: frozenset[str] = frozenset({
+    "copyreg._reconstructor",
+    "copyreg.__newobj__",
+})
+
+
 class RuleEngine:
     """Применяет hard/soft правила и контекстные эвристики."""
 
@@ -378,6 +387,27 @@ class RuleEngine:
             if ev.sink_kind not in self._SINK_KINDS:
                 continue
             if ev.taint == Taint.CLEAN:
+                continue
+            # P1-19b: BUILD на _reconstructor/__newobj__ с tainted state → major
+            # (они в SAFE_GLOBALS — build_unknown_state не сработает; отдельное правило)
+            if (
+                ev.sink_kind == "BUILD"
+                and ev.module_attr in _RECONSTRUCTOR_GLOBALS
+                and ev.taint >= Taint.UNKNOWN
+            ):
+                if (ev.pos, "reconstructor_tainted") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="reconstructor_tainted",
+                    message=(
+                        f"BUILD on {ev.module_attr} with tainted state "
+                        f"(taint={ev.taint.name})"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
                 continue
             # P1.7: BUILD на unknown-класс с tainted state → major
             if (

@@ -442,6 +442,10 @@ class OpcodeEmulator:
                 t_obj = t_peek()
                 stack.pop()
                 t_sink = max_taint(t_obj, state_t)
+                # P1-19b: BUILD — объект получил tainted state → taint объекта
+                # = t_sink (memo-taint от BUILD: BINPUT после BUILD видит t_sink)
+                if not off and taint:
+                    taint[-1] = t_sink
                 res.events.append(OpcodeEvent(
                     "TAINT_SINK", pos, taint=t_sink, sink_kind="BUILD",
                     module_attr=module_attr if isinstance(module_attr, str) else None,

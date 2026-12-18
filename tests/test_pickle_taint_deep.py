@@ -92,3 +92,48 @@ def test_newobj_build_not_reduce_build():
         ("BUILD", None),
     ])
     assert res.reduce_build_count == 0, res.reduce_build_count
+
+
+def test_reconstructor_tainted():
+    """P1-19b: BUILD на copyreg._reconstructor с UNKNOWN state → reconstructor_tainted."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.UNKNOWN, sink_kind="BUILD",
+        module_attr="copyreg._reconstructor",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    codes = {f.code for f in findings}
+    assert "reconstructor_tainted" in codes, findings
+    assert any(f.severity == "major" for f in findings if f.code == "reconstructor_tainted")
+
+
+def test_reconstructor_safe_clean_not_tainted():
+    """P1-19b: BUILD на _reconstructor с CLEAN state → не reconstructor_tainted."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.CLEAN, sink_kind="BUILD",
+        module_attr="copyreg._reconstructor",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    assert not any(f.code == "reconstructor_tainted" for f in findings), findings
+
+
+def test_build_memo_taint_flows():
+    """P1-19b: BUILD с tainted state → BINPUT → BINGET → taint (t_sink)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
+    emu = OpcodeEmulator()
+    res = EmulatorResult()
+    stack, taint, memo, taint_memo, memo_gen = [], [], {}, {}, {}
+    state = {"taint_budget_exhausted": False}
+    # объект + tainted state (EXT1 → UNKNOWN) → BUILD → BINPUT 0 → BINGET 0
+    emu._process("SHORT_BINUNICODE", "foo.Bar", 0, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("EXT1", 0, 1, stack, taint, memo, taint_memo, memo_gen, res, state)  # UNKNOWN state
+    emu._process("BUILD", None, 2, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("BINPUT", 0, 3, stack, taint, memo, taint_memo, memo_gen, res, state)
+    emu._process("BINGET", 0, 4, stack, taint, memo, taint_memo, memo_gen, res, state)
+    from auditllm.checks.pickle_scan.taint import Taint
+    assert taint and taint[-1] >= Taint.UNKNOWN, taint
