@@ -137,3 +137,71 @@ def test_build_memo_taint_flows():
     emu._process("BINGET", 0, 4, stack, taint, memo, taint_memo, memo_gen, res, state)
     from auditllm.checks.pickle_scan.taint import Taint
     assert taint and taint[-1] >= Taint.UNKNOWN, taint
+
+
+def test_exfil_sink_obj_smtplib_unknown():
+    """P1-20c: OBJ на smtplib с UNKNOWN args → exfil_sink (critical)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.UNKNOWN, sink_kind="OBJ",
+        module_attr="smtplib.SMTP",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    ex = [f for f in findings if f.code == "exfil_sink"]
+    assert ex and ex[0].severity == "critical", findings
+
+
+def test_exfil_sink_build_socket_hard():
+    """P1-20c: BUILD на socket с HARD args → exfil_sink (critical)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.HARD, sink_kind="BUILD",
+        module_attr="socket.socket",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="permissive"))
+    ex = [f for f in findings if f.code == "exfil_sink"]
+    assert ex and ex[0].severity == "critical", findings
+
+
+def test_exfil_sink_sqlite_signal():
+    """P1-20c: sqlite3/signal — exfil_sink (critical)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    for mod in ("sqlite3.connect", "signal.signal"):
+        ev = [OpcodeEvent(
+            "TAINT_SINK", 0, taint=Taint.UNKNOWN, sink_kind="OBJ",
+            module_attr=mod,
+        )]
+        findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+        assert any(f.code == "exfil_sink" for f in findings), (mod, findings)
+
+
+def test_exfil_sink_soft_taint_not_critical():
+    """P1-20c: smtplib с SOFT_MAJOR (не UNKNOWN) → не exfil_sink."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.SOFT_MAJOR, sink_kind="OBJ",
+        module_attr="smtplib.SMTP",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    assert not any(f.code == "exfil_sink" for f in findings), findings
+
+
+def test_non_exfil_module_not_exfil_sink():
+    """P1-20c: не-сетевой модуль (collections.OrderedDict) — не exfil_sink."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.UNKNOWN, sink_kind="BUILD",
+        module_attr="collections.OrderedDict",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    assert not any(f.code == "exfil_sink" for f in findings), findings
