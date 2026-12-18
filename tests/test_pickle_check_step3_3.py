@@ -12,11 +12,12 @@ def _write_pkl(tmp_path: Path, payload: bytes) -> Path:
 
 RB = (
     b"\x80\x04"
-    b"\x8c\x0bcollections\x8c\x0bOrderedDict"
+    b"\x8c\x02os\x8c\x06system"    # non-SAFE callable (HARD)
     b"\x93"
     b"\x8c\x01x"
     b"\x85"
     b"R"
+    b"}"
     b"b"
     b"."
 )
