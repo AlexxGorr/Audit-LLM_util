@@ -21,6 +21,22 @@ class _Obj:
     __slots__ = ()
 
 
+class _ReduceObj(_Obj):
+    """Результат REDUCE (отличается от _OBJ NEWOBJ/OBJ/INST).
+
+    P1-19a: reduce_build по паре «объект — результат REDUCE» + BUILD,
+    независимо от POP/DUP/MEMOIZE между ними (эксплойт уходит из
+    last_was_reduce, который сбрасывается на любом опкоде).
+    callable — module.attr REDUCE (для фильтра SAFE_GLOBALS: reduce_build
+    только для не-SAFE callable — иначе _rebuild_tensor_v2/OrderedDict
+    дают ложный reduce_build на легитимных torch-моделях).
+    """
+    __slots__ = ("callable",)
+
+    def __init__(self, callable_: str | None = None) -> None:
+        self.callable = callable_
+
+
 _MARK = _Mark()
 _OBJ = _Obj()
 
@@ -176,7 +192,6 @@ class OpcodeEmulator:
         memo_gen: dict[int, int] = {}
         ops_seen = 0
         state: dict[str, Any] = {
-            "last_was_reduce": False,
             "taint_budget_exhausted": False,
         }
         stop_pos: int | None = None
@@ -191,8 +206,6 @@ class OpcodeEmulator:
                     opcode.name, arg, abs_pos, stack, taint,
                     memo, taint_memo, memo_gen, res, state,
                 )
-                if opcode.name not in ("REDUCE", "BUILD"):
-                    state["last_was_reduce"] = False
                 if opcode.name == "STOP":
                     stop_pos = abs_pos
                     break
@@ -377,13 +390,13 @@ class OpcodeEmulator:
                 ))
         elif name == "REDUCE":
             res.reduce_count += 1
-            state["last_was_reduce"] = True
             args = stack.pop() if stack else None
             t_args = t_pop()
             callable_ = stack.pop() if stack else None
             t_call = t_pop()
             reduce_return = self._resolve_reduce_return(callable_, args, pos, res)
-            stack.append(_OBJ)
+            # P1-19a: результат REDUCE — _ReduceObj (с callable для фильтра SAFE)
+            stack.append(_ReduceObj(callable_ if isinstance(callable_, str) else None))
             state["last_reduce_callable"] = callable_ if isinstance(callable_, str) else None
             t_reduce = max_taint(t_call, t_args)
             t_push(t_reduce)
@@ -397,9 +410,6 @@ class OpcodeEmulator:
                     taint=t_reduce,
                 ))
             # P0-16b-1: data-plane exec — payload в аргументе, не в опкоде.
-            # (a) callable из DATA_PLANE_CALLABLES + args = bytes/bytearray;
-            # (b) callable из DATA_PLANE_CALLABLES + tainted args (UNKNOWN+)
-            #     — результат предыдущего REDUCE, payload уже «внутри».
             if isinstance(callable_, str) and callable_ in DATA_PLANE_CALLABLES:
                 if isinstance(args, (bytes, bytearray)):
                     res.events.append(OpcodeEvent(
@@ -412,9 +422,18 @@ class OpcodeEmulator:
                         taint=Taint.HARD,
                     ))
         elif name == "BUILD":
-            if state.get("last_was_reduce"):
-                res.reduce_build_count += 1
-            state["last_was_reduce"] = False
+            # P1-19a: reduce_build по паре «_ReduceObj (результат REDUCE) +
+            # BUILD» — независимо от POP/DUP/MEMOIZE между ними.
+            # Только для не-SAFE_GLOBALS callable: _rebuild_tensor_v2/OrderedDict
+            # (SAFE) дают ложный reduce_build на легитимных torch-моделях.
+            if stack and len(stack) >= 2 and isinstance(stack[-2], _ReduceObj):
+                _cb = stack[-2].callable
+                _safe = False
+                if _cb is not None:
+                    from auditllm.checks.pickle_scan.rules import SAFE_GLOBALS
+                    _safe = _cb in SAFE_GLOBALS
+                if not _safe:
+                    res.reduce_build_count += 1
             if stack:
                 obj = stack[-2] if len(stack) >= 2 else None
                 # A: если объект — _OBJ после REDUCE, берём callable из state.
