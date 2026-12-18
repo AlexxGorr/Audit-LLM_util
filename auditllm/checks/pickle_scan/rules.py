@@ -193,6 +193,13 @@ _RECONSTRUCTOR_GLOBALS: frozenset[str] = frozenset({
 })
 
 
+# P1-20c: сетевые/сигнальные модули — OBJ/BUILD с tainted args → critical
+# (exfiltration/backdoor: сейчас soft_major major / sink_taint UNKNOWN major).
+_EXFIL_MODULES: frozenset[str] = frozenset({
+    "smtplib", "socket", "signal", "sqlite3",
+})
+
+
 class RuleEngine:
     """Применяет hard/soft правила и контекстные эвристики."""
 
@@ -387,6 +394,28 @@ class RuleEngine:
             if ev.sink_kind not in self._SINK_KINDS:
                 continue
             if ev.taint == Taint.CLEAN:
+                continue
+            # P1-20c: OBJ/BUILD на сетевые модули (smtplib/socket/signal/sqlite3)
+            # с tainted args (>= UNKNOWN) → critical (exfil/backdoor)
+            if (
+                    ev.sink_kind in ("OBJ", "BUILD")
+                    and ev.module_attr is not None
+                    and ev.module_attr.split(".")[0] in _EXFIL_MODULES
+                    and ev.taint >= Taint.UNKNOWN
+            ):
+                if (ev.pos, "exfil_sink") in covered:
+                    continue
+                out.append(Finding(
+                    severity="critical",
+                    code="exfil_sink",
+                    message=(
+                        f"tainted value reaches {ev.sink_kind} on "
+                        f"{ev.module_attr} (exfil/backdoor; taint={ev.taint.name})"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
                 continue
             # P1-19b: BUILD на _reconstructor/__newobj__ с tainted state → major
             # (они в SAFE_GLOBALS — build_unknown_state не сработает; отдельное правило)
