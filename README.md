@@ -315,14 +315,19 @@ Finding формируется **не** по факту присутствия �
 
 **Python 3.14:** `pickletools.genops` урезан (68 опкодов; `BINARY_ADD`/`SLICE*`/`BUILD_STRING`/`BINBYTES8`/`SHORT_BINUNICODE` MISSING). `_pickle.loads` их **видит**. `PickleCheck.run` на `BINBYTES8`-payload → `parse_error_fail_closed` (fail-closed, безопасно; `_process`-юниты работают).
 
-**No-op / отменено (P0):**
-- 17a: хвост после `STOP` — не-pickle → `genops` падает → `parse_errors` → `parse_error_fail_closed` (15); валидный pickle → `MULTI_STREAM` (major). Отдельной правки не требуется.
-- 18a: `promote` без `--force` fail не добавляет (`skipped_fail` — уже); `--force` — осознанное действие; `trust`-порог неприменим (нет `repo_id`; `check_trust` — сеть; `init`/`promote` — локальные).
+**No-op / отменено:**
+- хвост после `STOP` — не-pickle → `genops` падает → `parse_errors` → `parse_error_fail_closed`; валидный pickle → `MULTI_STREAM` (major). Отдельной правки не требуется.
+- `promote` без `--force` fail не добавляет (`skipped_fail` — уже); `--force` — осознанное действие; `trust`-порог неприменим (нет `repo_id`; `check_trust` — сеть; `init`/`promote` — локальные).
 - V1a-расширение на не-`SAFE` глобалы **отменено**: `numpy.array` → `UNKNOWN` + не в `SAFE_GLOBALS` дал бы ложный `data_plane_exec` на `legit_import.pkl`.
 - `7z` — не поддерживается (`7z_not_supported`), path traversal не проверяется (нет stdlib);
-- D3 (base64/zlib-декодирование `BINBYTES`) — не сделано (калибровка на легитимных);
+- (base64/zlib-декодирование `BINBYTES`) — не сделано (калибровка на легитимных);
 - `pickle_max_stream_bytes` в context — не добавлен (backlog 3.5);
-- symlink/hardlink в TAR — отсеяны `isfile()` (`isreg()`), не читаются (17b); отдельного warning нет.
+- symlink/hardlink в TAR — отсеяны `isfile()` (`isreg()`), не читаются; отдельного warning нет.
+
+**No-op:**
+- (sink-моделирование dunder): стоки уже смоделированы как `TAINT_SINK` (`BUILD`/`SETITEM`/`OBJ`/`INST`); `build_unknown_state` + `reconstructor_tainted` — есть; отдельного правила не нужно.
+- (вложенный pickle `.pth`/тензоры): `nested_pickle_possible` (`BINBYTES*` с `0x80`) + `torch.load`/`_load_from_bytes` `soft_major` — уже покрыто; отдельного правила не нужно.
+- (`joblib`/`.npy`/`.npz` за array): `PICKLE_NAME_HINTS` (`.joblib`) + `_walk_npy` (`dtype='O'` + `item[:1]==0x80`) — уже покрыто; `dtype != O` — pickle обычно нет (`allow_pickle=False`).
 
 **Граница вердикта (важно):** вердикт — **не гарантия безопасности**. Формулировка точная: «в видимой части потока, в пределах модели эмулятора, известных гаджетов не найдено». Что **не** видно статике:
 - **тела `__setstate__`/`__init__`/`__reduce__`** классов потребителя (легитимный `__main__`-класс с `os.system(state)` при чистом state → `dangerous[]` пуст);
@@ -330,7 +335,7 @@ Finding формируется **не** по факту присутствия �
 - **межпоточное состояние процесса** (`sys.modules`/monkeypatch — «злая пара» из двух чистых стримов);
 - **разрешение имён целевым unpickler'ом** (`find_class` override, `copyreg.dispatch_table`, кастомные unpickler'ы torch/dill/cloudpickle).
 
-**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный.
+**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает).
 
 **memo — на поток**, не глобально: `BINGET` видит только memo своего потока; межпоточный `memo` не моделируется (multi-stream — отдельные потоки, агрегация по файлу).
 
@@ -342,20 +347,22 @@ Finding формируется **не** по факту присутствия �
 |---|---|
 | `ContainerWalker` | обход ZIP/TAR/GZIP/NPY, рекурсия, бюджет |
 | `OpcodeEmulator` | эмуляция стека + memo, резолв `STACK_GLOBAL`/`INST`/`OBJ`, multi-stream, протоколы 0–5 |
-| `RuleEngine` | `HARD_BLOCK` (32 точных `module.attr`) / `SOFT_MODULES_MAJOR` (42) / `SOFT_MODULES_MINOR` (3) + контекстные правила |
+| `RuleEngine` | `HARD_BLOCK` (32 точных `module.attr`) / `SOFT_MODULES_MAJOR` / `SOFT_MODULES_MINOR` (3) + контекстные правила |
 | `VerdictAggregator` | сборка `CheckResult` с учётом политики |
 
 **Контекстные правила:**
-- `reduce_chain` — `REDUCE` на hard-blocked global → `critical`, **только если достиг стока** (S2b-3; иначе `os.system` за `POP` давал ложный critical)
+- `reduce_chain` — `REDUCE` на hard-blocked global → `critical`, **только если достиг стока** (иначе `os.system` за `POP` давал ложный critical)
 - `reduce_chain_soft` — `REDUCE` на soft global → `major`
 - `many_reduces` — `>2 REDUCE` в потоке → `major`
-- `reduce_build` — `REDUCE → BUILD` строго подряд (типичный паттерн `__reduce__`-эксплойта) → `major`
-- `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток (C1); иначе `minor` в `permissive` (P0-15)
-- (P0-15) `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются (стек не рассинхронизируется; совместимость 3.12/3.13; 3.14 `genops` урезан)
-- (P0-16a) `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler)
-- (P0-16b-1) `data_plane_exec` — `pickle.loads`/`marshal.loads`/`codecs.decode`/`zlib.decompress`/`compile`/`types.FunctionType`/`dill._create_function`/… + bytes/tainted args → `critical`
-- (P0-16b-2) `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic (D1/D2) → `major`
-- (P0-17b) `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
+- `reduce_build` — `REDUCE → BUILD` (паттерн `__reduce__`-эксплойта) → `major`; по паре «объект — результат `REDUCE` (`_ReduceObj`) + `BUILD`», независимо от `POP`/`DUP`/`MEMOIZE` между ними; **только для не-`SAFE_GLOBALS` callable** (`_rebuild_tensor_v2`/`OrderedDict` — SAFE → не считается, иначе ложный шум на torch)
+- `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает)
+- `exfil_sink` — `OBJ`/`BUILD` на `smtplib`/`socket`/`signal`/`sqlite3` с tainted args (`>= UNKNOWN`) → `critical` (exfil/backdoor)
+- `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток; иначе `minor` в `permissive`
+- `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются (стек не рассинхронизируется; совместимость 3.12/3.13; 3.14 `genops` урезан)
+- `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler)
+- `data_plane_exec` — `pickle.loads`/`marshal.loads`/`codecs.decode`/`zlib.decompress`/`compile`/`types.FunctionType`/`dill._create_function`/… + bytes/tainted args → `critical`
+- `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic (D1/D2) → `major`
+- `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
 
 **Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2025-71325): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
 - `reduce_return_hard_block` — гаджет вернул `HARD_BLOCK` (например, pkgutil.resolve_name("os:system") → os.system) → `critical`
@@ -381,8 +388,8 @@ Finding формируется **не** по факту присутствия �
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
-- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`; **(P0-15/16/17)** `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `container_path_traversal`
-- `warnings[]` — `major`/`minor` findings + `cancelled` / `taint_budget_exhausted` / `nested_pickle_possible` / `nested_marshal_possible` / `container_duplicate_member`; `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); **что искать** — см. «Ручная проверка pickle: что искать» выше
+- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`; **(P0-15/16/17)** `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `container_path_traversal`; **(P1-20c)** `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args)
+- `warnings[]` — `major`/`minor` findings + `cancelled` / `taint_budget_exhausted` / `nested_pickle_possible` / `nested_marshal_possible` / `container_duplicate_member` / **(P1-19b)** `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); **что искать** — см. «Ручная проверка pickle: что искать» выше
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
@@ -460,6 +467,8 @@ audit_llm/
 
 ```bash
 pytest tests/ -v
+
+`test_pickle_taint_deep.py` — `reduce_build` (non-SAFE), `reconstructor_tainted`, `exfil_sink`, memo-taint.
 ````
 
 ## Как добавить новую проверку
