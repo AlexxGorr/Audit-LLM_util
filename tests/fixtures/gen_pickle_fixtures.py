@@ -18,6 +18,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from tests.fixtures._build_state_nonmain import _BuildStateNonMain
+
 OUT = Path(__file__).parent / "pickle"
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -222,7 +224,8 @@ class _BuildState:
     def __reduce__(self):
         return (_BuildState, (), {"value": "echo pwned"})
 
-write("build_unknown_state.pkl", pickle.dumps(_BuildState(), protocol=4))
+write("build_unknown_state_non_main.pkl",
+      pickle.dumps(_BuildStateNonMain(), protocol=4))
 
 
 # ── Шаг 4b: taint-стоки SETITEM/OBJ (P1.3) ───────────────────

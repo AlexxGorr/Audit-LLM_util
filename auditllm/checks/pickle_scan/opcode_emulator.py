@@ -476,11 +476,12 @@ class OpcodeEmulator:
             if stack:
                 stack.pop()  # class
             t_sink = max_taint(t_cls, *t_items) if t_items else t_cls
-            if t_sink != Taint.CLEAN:
-                res.events.append(OpcodeEvent(
-                    "TAINT_SINK", pos, taint=t_sink, sink_kind="OBJ",
-                    module_attr=cls if isinstance(cls, str) else None,
-                ))
+            # P0-A: эмитим всегда (как BUILD), чтобы __main__+OBJ с clean
+            # args доходил до _sink_findings (main_class_sink).
+            res.events.append(OpcodeEvent(
+                "TAINT_SINK", pos, taint=t_sink, sink_kind="OBJ",
+                module_attr=cls if isinstance(cls, str) else None,
+            ))
             stack.append(_OBJ)
             t_push(Taint.UNKNOWN)
         elif name == "READONLY_BUFFER":

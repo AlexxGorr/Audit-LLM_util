@@ -29,6 +29,8 @@ _FAIL_CLOSED_CODES: frozenset[str] = frozenset({
     "budget_exceeded",
     # P0-17b (C): дубликат имени в ZIP — fail-closed (major + V1a)
     "container_duplicate_member",
+    # P0-A: BUILD/OBJ на __main__-класс — fail-closed (major + V1a)
+    "main_class_sink",
 })
 
 

@@ -393,6 +393,30 @@ class RuleEngine:
                 continue
             if ev.sink_kind not in self._SINK_KINDS:
                 continue
+            # P0-A: BUILD/OBJ на __main__-класс → major независимо от taint.
+            # __setstate__/__init__ такого класса может вызвать os.system
+            # даже при clean state (state не тащит taint, но код класса — да).
+            # Специфичнее build_unknown_state — идёт раньше.
+            if (
+                ev.sink_kind in ("BUILD", "OBJ")
+                and ev.module_attr is not None
+                and ev.module_attr.split(".")[0] == "__main__"
+            ):
+                if (ev.pos, "main_class_sink") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="main_class_sink",
+                    message=(
+                        f"{ev.sink_kind} on __main__ class {ev.module_attr} "
+                        f"(taint={ev.taint.name}); __setstate__/__init__ "
+                        f"may execute arbitrary code"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
+                continue
             if ev.taint == Taint.CLEAN:
                 continue
             # P1-20c: OBJ/BUILD на сетевые модули (smtplib/socket/signal/sqlite3)
