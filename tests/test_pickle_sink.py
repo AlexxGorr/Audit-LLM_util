@@ -48,10 +48,30 @@ def test_append_taint_flows_to_build():
 
 # ── BUILD на unknown-класс с tainted state → major ───────────
 
+def _codes(res) -> set[str]:
+    """Все коды findings из details (dangerous + warnings)."""
+    d = res.details
+    items = list(d.get("dangerous", [])) + list(d.get("warnings", []))
+    return {f["type"] for f in items if isinstance(f, dict) and "type" in f}
+
+
 def test_build_unknown_state_fixture():
+    """P0-A: __main__._BuildState + BUILD (tainted) → main_class_sink
+    (специфичнее build_unknown_state; порядок ветвей — main_class_sink до
+    build_unknown_state)."""
     res = PickleCheck().run(FIX / "build_unknown_state.pkl")
-    codes = {w["type"] for w in res.details.get("warnings", [])}
+    codes = _codes(res)
+    assert "main_class_sink" in codes
+    assert "build_unknown_state" not in codes
+
+
+def test_build_unknown_state_non_main_fixture():
+    """P0-A: non-__main__ unknown + BUILD (tainted) → build_unknown_state
+    (регрессия: код жив)."""
+    res = PickleCheck().run(FIX / "build_unknown_state_non_main.pkl")
+    codes = _codes(res)
     assert "build_unknown_state" in codes
+    assert "main_class_sink" not in codes
 
 
 # ── BUILD с CLEAN state не даёт sink_taint ────────────────────
