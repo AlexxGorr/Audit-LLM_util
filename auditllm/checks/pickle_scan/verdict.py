@@ -44,6 +44,7 @@ class VerdictAggregator:
         *,
         parse_warnings: list[dict],
         walk_info: dict,
+        extra_details: dict | None = None,
     ) -> CheckResult:
         critical = [f for f in findings if f.severity == "critical"]
         major = [f for f in findings if f.severity == "major"]
@@ -66,6 +67,7 @@ class VerdictAggregator:
 
         details = {
             **walk_info,
+            **(extra_details or {}),
             "policy": policy,
             "findings_count": len(findings),
             "dangerous": dangerous,

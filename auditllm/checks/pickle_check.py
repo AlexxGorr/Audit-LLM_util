@@ -1,4 +1,5 @@
 """Статический анализ pickle-файлов (без выполнения)."""
+import importlib.metadata
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -8,6 +9,11 @@ from auditllm.checks.pickle_scan.container_walker import ContainerWalker
 from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEmulator
 from auditllm.checks.pickle_scan.rules import Finding, RuleContext, RuleEngine
 from auditllm.checks.pickle_scan.verdict import VerdictAggregator
+
+# P0-D: torch.load(weights_only=True) не гарантия на torch < 2.6.0
+# (CVE-2025-32434, RCE). Расширения torch-checkpoint'ов.
+_TORCH_EXTS = frozenset({".pt", ".pth", ".bin", ".ckpt"})
+_TORCH_WEIGHTS_ONLY_MIN = (2, 6, 0)  # weights_only=True безопасен с 2.6.0
 
 if TYPE_CHECKING:
     from auditllm.progress import ProgressReporter
@@ -104,8 +110,9 @@ class PickleCheck(Check):
                 consumed_warning_types.add(wtype)
 
         if not walk.streams:
+            torch_findings, torch_version, torch_unsafe = self._check_torch_version(file_path)
             return self._verdict.build(
-                findings=container_findings,
+                findings=list(container_findings) + torch_findings,
                 ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
                 parse_warnings=[
                                    w for w in walk.warnings
@@ -123,9 +130,15 @@ class PickleCheck(Check):
                     "disassembly": [],
                     "containers": [],
                 },
+                extra_details={
+                    "torch_version": torch_version,
+                    "torch_weights_only_unsafe": torch_unsafe,
+                },
             )
 
         all_findings = list(container_findings)
+        torch_findings, torch_version, torch_unsafe = self._check_torch_version(file_path)
+        all_findings.extend(torch_findings)
         parse_warnings: list[dict] = [
             w for w in walk.warnings
             if w.get("type", "") not in consumed_warning_types
@@ -186,8 +199,51 @@ class PickleCheck(Check):
                 "disassembly": disassembly,
                 "containers": containers,
             },
+            extra_details={
+                "torch_version": torch_version,
+                "torch_weights_only_unsafe": torch_unsafe,
+            },
         )
         result.duration_ms = duration_ms
         return result
+
+    @staticmethod
+    def _check_torch_version(
+            file_path: Path,
+    ) -> tuple[list[Finding], str | None, bool]:
+        """P0-D: torch.load(weights_only=True) небезопасен на torch < 2.6.0
+        (CVE-2025-32434, RCE). Проверяем версию установленного torch.
+
+        Возвращает (findings, torch_version, torch_weights_only_unsafe).
+        - не torch-расширение → ([], None, False)
+        - torch не установлен → ([], None, False) — skip
+        - torch >= 2.6.0 → ([], "2.6.0", False)
+        - torch < 2.6.0 → ([Finding(critical, torch_weights_only_unsafe)], version, True)
+        """
+        if file_path.suffix.lower() not in _TORCH_EXTS:
+            return [], None, False
+        try:
+            ver_str = importlib.metadata.version("torch")
+        except importlib.metadata.PackageNotFoundError:
+            return [], None, False  # torch не установлен — skip
+        try:
+            ver_str_clean = ver_str.split("+")[0]
+            ver = tuple(int(x) for x in ver_str_clean.split(".")[:3])
+        except (ValueError, IndexError):
+            return [], ver_str, False  # не парсится — не гадаем
+        if ver < _TORCH_WEIGHTS_ONLY_MIN:
+            return [
+                Finding(
+                    severity="critical",
+                    code="torch_weights_only_unsafe",
+                    message=(
+                        f"torch {ver_str} < 2.6.0: torch.load(weights_only=True) "
+                        f"небезопасен (CVE-2025-32434, RCE). "
+                        f"Обнови torch до >= 2.6.0 или не используй weights_only=True."
+                    ),
+                    pos=-1,
+                ),
+            ], ver_str, True
+        return [], ver_str, False
 
 
