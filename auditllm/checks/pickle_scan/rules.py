@@ -190,6 +190,9 @@ SAFE_GLOBALS: frozenset[str] = frozenset({
 _RECONSTRUCTOR_GLOBALS: frozenset[str] = frozenset({
     "copyreg._reconstructor",
     "copyreg.__newobj__",
+    # P1-19b (C): dispatch_table — таблица reduce-функций; BUILD с tainted
+    # state → reconstructor_tainted (major, не fail-closed).
+    "copyreg.dispatch_table",
 })
 
 

@@ -122,6 +122,24 @@ def test_reconstructor_safe_clean_not_tainted():
     assert not any(f.code == "reconstructor_tainted" for f in findings), findings
 
 
+def test_reconstructor_tainted_dispatch_table():
+    """P1-19b (C): BUILD на copyreg.dispatch_table с UNKNOWN state →
+    reconstructor_tainted major (не fail-closed)."""
+    from auditllm.checks.pickle_scan.opcode_emulator import OpcodeEvent
+    from auditllm.checks.pickle_scan.taint import Taint
+    from auditllm.checks.pickle_scan.rules import RuleEngine, RuleContext
+    ev = [OpcodeEvent(
+        "TAINT_SINK", 0, taint=Taint.UNKNOWN, sink_kind="BUILD",
+        module_attr="copyreg.dispatch_table",
+    )]
+    findings = RuleEngine().evaluate(ev, RuleContext(policy="balanced"))
+    codes = {f.code for f in findings}
+    assert "reconstructor_tainted" in codes, findings
+    assert any(
+        f.severity == "major" for f in findings if f.code == "reconstructor_tainted"
+    )
+
+
 def test_build_memo_taint_flows():
     """P1-19b: BUILD с tainted state → BINPUT → BINGET → taint (t_sink)."""
     from auditllm.checks.pickle_scan.opcode_emulator import EmulatorResult
