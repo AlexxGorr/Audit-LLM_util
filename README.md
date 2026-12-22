@@ -127,7 +127,7 @@ auditllm list --json
 
 Показывает: имя, размер, наличие на диске, в эталоне ли, статусы проверок, **Time**, дата последней проверки.  
 **Сортировка:** здоровые → не в эталоне → мёртвые.  
-**P0-18b':** `summary.etalon_verified` (JSON) + warning в **`stderr`** при `--json`, если подпись эталона не совпадает (HMAC — один `hmac.new` на JSON эталона, без пересчёта хешей файлов; `in_etalon` при этом — по unverified, с индикатором).
+`summary.etalon_verified` (JSON) + warning в **`stderr`** при `--json`, если подпись эталона не совпадает (HMAC — один `hmac.new` на JSON эталона, без пересчёта хешей файлов; `in_etalon` при этом — по unverified, с индикатором).
 
 ### `inbox` — что лежит в папке сейчас
 
@@ -138,7 +138,7 @@ auditllm inbox --json
 ```
 
 Показывает: имя, размер, статус в реестре, в эталоне ли. **Сортировка:** verified → modified → new.  
-**P0-18b':** `summary.etalon_verified` + warning в `stderr` при `--json` (как в `list`).
+`summary.etalon_verified` + warning в `stderr` при `--json` (как в `list`).
 
 ### `inspect` — ручной анализ (без сохранения)
 
@@ -310,8 +310,9 @@ Finding формируется **не** по факту присутствия �
   - классификация по **magic bytes**, не по расширению
   - рекурсивный обход (глубина 3, `context["pickle_max_depth"]`)
   - бюджет распаковки 200 MB (`context["pickle_unpack_budget_mb"]`) — защита от Zip Bomb
+  - лимит потока 50 MB (`context["pickle_max_stream_bytes"]`, дефолт `MAX_PICKLE_STREAM_BYTES`) — поток больше → `truncated_stream` (fail-closed, V1a)
 
-**Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже).
+**Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже). base64/zlib-декодирование `BINBYTES` — **не** реализовано (калибровка на легитимных).
 
 **Python 3.14:** `pickletools.genops` урезан (68 опкодов; `BINARY_ADD`/`SLICE*`/`BUILD_STRING`/`BINBYTES8`/`SHORT_BINUNICODE` MISSING). `_pickle.loads` их **видит**. `PickleCheck.run` на `BINBYTES8`-payload → `parse_error_fail_closed` (fail-closed, безопасно; `_process`-юниты работают).
 
@@ -320,8 +321,7 @@ Finding формируется **не** по факту присутствия �
 - `promote` без `--force` fail не добавляет (`skipped_fail` — уже); `--force` — осознанное действие; `trust`-порог неприменим (нет `repo_id`; `check_trust` — сеть; `init`/`promote` — локальные).
 - V1a-расширение на не-`SAFE` глобалы **отменено**: `numpy.array` → `UNKNOWN` + не в `SAFE_GLOBALS` дал бы ложный `data_plane_exec` на `legit_import.pkl`.
 - `7z` — не поддерживается (`7z_not_supported`), path traversal не проверяется (нет stdlib);
-- (base64/zlib-декодирование `BINBYTES`) — не сделано (калибровка на легитимных);
-- `pickle_max_stream_bytes` в context — не добавлен (backlog 3.5);
+- (base64/zlib-декодирование `BINBYTES`; отдельно, калибровка на легитимных (вне этого плана);
 - symlink/hardlink в TAR — отсеяны `isfile()` (`isreg()`), не читаются; отдельного warning нет.
 
 **No-op:**
@@ -330,12 +330,13 @@ Finding формируется **не** по факту присутствия �
 - (`joblib`/`.npy`/`.npz` за array): `PICKLE_NAME_HINTS` (`.joblib`) + `_walk_npy` (`dtype='O'` + `item[:1]==0x80`) — уже покрыто; `dtype != O` — pickle обычно нет (`allow_pickle=False`).
 
 **Граница вердикта (важно):** вердикт — **не гарантия безопасности**. Формулировка точная: «в видимой части потока, в пределах модели эмулятора, известных гаджетов не найдено». Что **не** видно статике:
-- **тела `__setstate__`/`__init__`/`__reduce__`** классов потребителя (легитимный `__main__`-класс с `os.system(state)` при чистом state → `dangerous[]` пуст);
+- **тела `__setstate__`/`__init__`/`__reduce__`** классов потребителя (легитимный `__main__`-класс с `os.system(state)` при чистом state → `dangerous[]` пуст); `__main__` + `BUILD`/`OBJ` → `main_class_sink` (`major`, fail-closed) — **код потребителя**, **не** payload; до A — `build_unknown_state` (`warn`), после A — `fail_closed` (`fail_reason="fail_closed"`);
 - **вложенная загрузка/eval в хосте после вердикта** (`jsonpickle.decode`, `eval(config_string)`, `__reduce_ex__` с фолбэком);
 - **межпоточное состояние процесса** (`sys.modules`/monkeypatch — «злая пара» из двух чистых стримов);
-- **разрешение имён целевым unpickler'ом** (`find_class` override, `copyreg.dispatch_table`, кастомные unpickler'ы torch/dill/cloudpickle).
+- **разрешение имён целевым unpickler'ом** (`find_class` override, `copyreg.dispatch_table`, кастомные unpickler'ы torch/dill/cloudpickle); `EXT*` — не резолвится (`ext_registry_unresolved`);
+- `torch < 2.6.0` + `torch.load(weights_only=True)` — **RCE** (CVE-2025-32434) → `torch_weights_only_unsafe` (`critical`); `weights_only=True` **безопасен** только с torch ≥ 2.6.0; **ложное чувство безопасности**; torch не установлен — skip.
 
-**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает).
+**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`/`copyreg.dispatch_table`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; `major`, **не** fail-closed).
 
 **memo — на поток**, не глобально: `BINGET` видит только memo своего потока; межпоточный `memo` не моделируется (multi-stream — отдельные потоки, агрегация по файлу).
 
@@ -355,14 +356,16 @@ Finding формируется **не** по факту присутствия �
 - `reduce_chain_soft` — `REDUCE` на soft global → `major`
 - `many_reduces` — `>2 REDUCE` в потоке → `major`
 - `reduce_build` — `REDUCE → BUILD` (паттерн `__reduce__`-эксплойта) → `major`; по паре «объект — результат `REDUCE` (`_ReduceObj`) + `BUILD`», независимо от `POP`/`DUP`/`MEMOIZE` между ними; **только для не-`SAFE_GLOBALS` callable** (`_rebuild_tensor_v2`/`OrderedDict` — SAFE → не считается, иначе ложный шум на torch)
-- `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает)
+- `main_class_sink` — `BUILD`/`OBJ` на `__main__`-класс → `major` **независимо от taint**; fail-closed (V1a) — `__setstate__`/`__init__` класса потребителя может вызвать `os.system` даже при clean state
+- `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; **не** fail-closed)
 - `exfil_sink` — `OBJ`/`BUILD` на `smtplib`/`socket`/`signal`/`sqlite3` с tainted args (`>= UNKNOWN`) → `critical` (exfil/backdoor)
 - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток; иначе `minor` в `permissive`
 - `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются (стек не рассинхронизируется; совместимость 3.12/3.13; 3.14 `genops` урезан)
-- `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler)
+- `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler); `EXT1`/`EXT2`/`EXT4` → `details["ext_registry_unresolved"] = True` (реестр `copyreg._extension_registry` не резолвится — приватный, не гарантирован; вердикт **не** гарантирован)
 - `data_plane_exec` — `pickle.loads`/`marshal.loads`/`codecs.decode`/`zlib.decompress`/`compile`/`types.FunctionType`/`dill._create_function`/… + bytes/tainted args → `critical`
-- `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic (D1/D2) → `major`
+- `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic  → `major`
 - `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
+- `torch_weights_only_unsafe` — `.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0` → `critical` (CVE-2025-32434, RCE); `importlib.metadata.version("torch")` (без `import torch`); torch не установлен — skip; `>= 2.6.0` — pass
 
 **Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2025-71325): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
 - `reduce_return_hard_block` — гаджет вернул `HARD_BLOCK` (например, pkgutil.resolve_name("os:system") → os.system) → `critical`
@@ -383,13 +386,13 @@ Finding формируется **не** по факту присутствия �
 
 **CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
-**Исключение для fail-closed (V1a):** коды, которые **не даунгрейдятся** политикой (fail в `balanced`/`permissive`): `taint_budget_exhausted`, `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `truncated_stream`, `budget_exceeded`, `container_duplicate_member` (major-носители); `container_path_traversal` — `critical` → fail во всех политиках.
+**Исключение для fail-closed (V1a):** коды, которые **не даунгрейдятся** политикой (fail в `balanced`/`permissive`): `taint_budget_exhausted`, `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `truncated_stream`, `budget_exceeded`, `container_duplicate_member` (major-носители); `container_path_traversal` — `critical` → fail во всех политиках; `main_class_sink` (major + fail-closed, V1a).
 
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
-- `dangerous[]` — `critical` findings: `{module, category, severity, message, pos, inner_file}`; для резолва `REDUCE` поле `category` = `reduce_return_hard_block`; для taint-стока — `reduce_taint` / `sink_taint`; **(P0-15/16/17)** `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `container_path_traversal`; **(P1-20c)** `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args)
-- `warnings[]` — `major`/`minor` findings + `cancelled` / `taint_budget_exhausted` / `nested_pickle_possible` / `nested_marshal_possible` / `container_duplicate_member` / **(P1-19b)** `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); **что искать** — см. «Ручная проверка pickle: что искать» выше
+- `dangerous[]` — `critical` findings: ... `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args); `torch_weights_only_unsafe` (`.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0`)
+- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` (`__main__` + `BUILD`/`OBJ`, fail-closed); `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a);
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
@@ -397,6 +400,9 @@ Finding формируется **не** по факту присутствия �
 - `containers[]` — по одному `{path, chain}` на каждый поток: `path` = `outer.zip!inner.zip!data.pkl`, `chain` = `["outer.zip", "inner.zip", "data.pkl"]`
 - `container_truncated` — бюджет/лимит исчерпан
 - `reduce_count`, `reduce_build_count`, `stream_count`, `disassembly` (лимит 1000 опкодов)
+- `torch_version` — версия установленного torch (`str` или `None` — не установлен)
+- `torch_weights_only_unsafe` — `True` если `torch < 2.6.0` + torch-расширение (`bool`)
+- `ext_registry_unresolved` — `True` если встречен `EXT1`/`EXT2`/`EXT4` (`bool`); реестр не резолвится
 
 **Статусы pickle (`[!]` vs `[!~]`):** `[!]` — `fail` от `critical` (`dangerous[]` непуст); `[!~]` — `fail` **fail-closed** от `major` + V1a (`truncated_stream`/`budget_exceeded`/`taint_budget_exhausted`/`parse_error_fail_closed`/…; `dangerous[]` пуст). `list`/`report`/`--findings` различают их; легенда — под таблицей `list`.
 
