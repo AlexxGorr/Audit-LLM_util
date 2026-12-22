@@ -63,6 +63,10 @@ class EmulatorResult:
     parse_errors: list[str] = field(default_factory=list)
     truncated: bool = False
     taint_budget_exhausted: bool = False
+    # P0-F: EXT* встречен — реестр расширений целевого unpickler'а
+    # неизвестен (copyreg._extension_registry не резолвим — приватный,
+    # не гарантирован; вердикт не гарантирован).
+    ext_registry_unresolved: bool = False
 
 
 _STR_OPCODES = frozenset({
@@ -273,6 +277,9 @@ class OpcodeEmulator:
             # P0-16a: резолв отложен на целевой unpickler → taint неизвестен
             stack.append(_OBJ)
             t_push(Taint.UNKNOWN)
+            # P0-F: EXT* — реестр расширений целевого unpickler'а неизвестен
+            if name in ("EXT1", "EXT2", "EXT4"):
+                res.ext_registry_unresolved = True
         elif name == "MARK":
             stack.append(_MARK)
             # MARK — сентинел в stack, в taint-стеке его нет (синхронизация
