@@ -59,10 +59,13 @@ class PickleCheck(Check):
             "pickle_taint_budget_ops", OpcodeEmulator.TAINT_BUDGET_OPS,
         )
 
+        max_stream_bytes = int(ctx.get(
+            "pickle_max_stream_bytes", self.MAX_PICKLE_STREAM_BYTES,
+        ))
         walker = ContainerWalker(
             max_depth=max_depth,
             budget_mb=budget_mb,
-            max_stream_bytes=self.MAX_PICKLE_STREAM_BYTES,
+            max_stream_bytes=max_stream_bytes,
         )
 
         try:

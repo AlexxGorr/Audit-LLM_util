@@ -1105,6 +1105,8 @@ def cmd_inspect(
     if use_progress:
         progress = ProgressReporter(enabled=True, use_tty=True)
 
+    cancel_check = (lambda: progress.is_cancelled) if progress else None
+
     with _inspect_reporter(
             progress=progress, spinner_enabled=not as_json,
     ) as reporter:
@@ -1134,6 +1136,7 @@ def cmd_inspect(
                     res = check.run(
                         file_path, context=check_context,
                         progress=progress,
+                        cancel_check=cancel_check,
                     )
                 except Exception as e:
                     res = CheckResult(status="fail", message=f"Check crashed: {e}")
