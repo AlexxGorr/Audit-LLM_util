@@ -133,12 +133,14 @@ class PickleCheck(Check):
                 extra_details={
                     "torch_version": torch_version,
                     "torch_weights_only_unsafe": torch_unsafe,
+                    "ext_registry_unresolved": False,
                 },
             )
 
         all_findings = list(container_findings)
         torch_findings, torch_version, torch_unsafe = self._check_torch_version(file_path)
         all_findings.extend(torch_findings)
+        ext_unresolved = False
         parse_warnings: list[dict] = [
             w for w in walk.warnings
             if w.get("type", "") not in consumed_warning_types
@@ -159,6 +161,7 @@ class PickleCheck(Check):
             emu = emulator.run(ref.data, truncated=False)
             reduce_total += emu.reduce_count
             stream_total += emu.stream_count
+            ext_unresolved = ext_unresolved or emu.ext_registry_unresolved
             containers.append({
                 "path": ref.inner_path,
                 "chain": list(ref.container_chain),
@@ -202,6 +205,7 @@ class PickleCheck(Check):
             extra_details={
                 "torch_version": torch_version,
                 "torch_weights_only_unsafe": torch_unsafe,
+                "ext_registry_unresolved": ext_unresolved,
             },
         )
         result.duration_ms = duration_ms
