@@ -144,7 +144,7 @@ def print_report(diff: dict, results: dict) -> None:
             )
         print()
 
-        critical_failures, major_failures, warnings = _collect_issues(results)
+    critical_failures, major_failures, warnings = _collect_issues(results)
 
     if critical_failures:
         print("🚨 КРИТИЧНЫЕ ПРОБЛЕМЫ:")
@@ -324,9 +324,11 @@ def cmd_audit(
     files_to_scan: list[Path] | None = None
 
     if new_only:
-        all_files = find_model_files(
+        all_files, skipped_small_new = find_model_files(
             config.models_dir,
             exclude_dirs=[config.quarantine_dir],
+            min_size=config.min_size,
+            return_skipped=True,
         )
         files_to_scan = [
             f for f in all_files
@@ -342,6 +344,10 @@ def cmd_audit(
         if not files_to_scan:
             print("🔍 Режим --new-only: все файлы уже в эталоне")
             print("   Для полной проверки запусти: auditllm audit")
+            if skipped_small_new:
+                print(f"⚠️  Пропущены (< min_size={config.min_size}): "
+                      f"{len(skipped_small_new)} файл(ов) — не проверены")
+                return 1
             return 0
 
         print(
@@ -406,7 +412,12 @@ def cmd_audit(
 
     critical_check_failed = False
     major_check_failed = False
+    skipped_too_small: list[str] = []
     for path, checks_res in results.items():
+        if "_skipped_too_small" in checks_res:
+            # P0-1: файл не проверен (размер < min_size) — не молча
+            skipped_too_small.append(str(path))
+            continue
         for check_name, check_res in checks_res.items():
             if check_res.status == "fail":
                 # P0-hotfix-label: fail_closed (major) — warning, critical — error
@@ -485,7 +496,7 @@ def cmd_audit(
 
     if diff["modified"] or critical_check_failed:
         return 2
-    if diff["added"] or diff["removed"] or major_check_failed:
+    if diff["added"] or diff["removed"] or major_check_failed or skipped_too_small:
         return 1
     return 0
 
@@ -2204,14 +2215,16 @@ def run_checks(
             'path': str(models_dir)
         }})
         raise FileNotFoundError(f'Файл не найден: {models_dir}')
+    skipped_small: list[Path] = []
     if files is None:
-        files = find_model_files(
+        files, skipped_small = find_model_files(
             models_dir, exclude_dirs=exclude_dirs,
             min_size=min_size,
             include_ext=include_ext,
             exclude_ext=exclude_ext,
+            return_skipped=True,
         )
-    if not files:
+    if not files and not skipped_small:
         logger.warning('no_models_found', extra={'extra_data': {
             'path': str(models_dir)
         }})
@@ -2274,6 +2287,16 @@ def run_checks(
         result[str(relative)] = file_results
         if progress:
             progress.finish_file()
+    # P0-1: skipped_too_small — pickle-расширения, отсечённые по min_size.
+    # Не молча: audit даст код 1 (если не --min-size 0); inspect --min-size 0 — проверит.
+    for file in skipped_small:
+        rel = str(file.relative_to(models_dir))
+        result[rel] = {
+            "_skipped_too_small": {
+                "size": file.stat().st_size if file.exists() else None,
+                "min_size": min_size,
+            },
+        }
     if progress:
         progress.finish()
     logger.info('scan_finished', extra={'extra_data': {'count': len(result)}})
@@ -2301,6 +2324,8 @@ def _aggregate_checks(results: dict) -> dict:
     agg = {}
     for path, checks_res in results.items():
         for check_name, check_res in checks_res.items():
+            if check_name == "_skipped_too_small":
+                continue  # P0-1: не CheckResult
             if check_name not in agg:
                 agg[check_name] = {
                     "pass": 0, "fail": 0, "fail_closed": 0, "warn": 0, "skip": 0,
@@ -2319,6 +2344,8 @@ def _collect_issues(results: dict) -> tuple[dict, dict, dict]:
     warnings = {}
     for path, checks_res in results.items():
         for check_name, check_res in checks_res.items():
+            if check_name == "_skipped_too_small":
+                continue  # P0-1: не CheckResult
             if check_res.status == "fail":
                 bucket = major_failures if check_res.severity == "major" else critical_failures
                 bucket.setdefault(check_name, []).append({

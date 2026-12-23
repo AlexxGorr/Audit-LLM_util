@@ -18,6 +18,9 @@ def build_state(results: dict, models_dir: Path) -> dict:
     state = {}
 
     for path, check_res in results.items():
+        # P0-1: skipped_too_small — не проверка, не сохраняем в state
+        if "_skipped_too_small" in check_res:
+            continue
         # size — всегда из st_size (файл ещё на диске во время build_state)
         file_path = models_dir / path
         try:
@@ -44,6 +47,8 @@ def build_state(results: dict, models_dir: Path) -> dict:
 
         checks_out = {}
         for name, res in check_res.items():
+            if name == "_skipped_too_small":
+                continue  # P0-1: не CheckResult
             details = res.details
             # c7: для pickle — только summary, без disassembly
             if name == "pickle":

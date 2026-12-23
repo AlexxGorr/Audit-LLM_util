@@ -21,6 +21,18 @@ EXCLUDE_GLOBS = {"*.tmp", "*.lock", "*.log", "*.pyc", "*.pyo"}
 
 MIN_SIZE = 1 * 1024 * 1024  # H3: 1 МБ
 
+# P0-1: pickle-расширения — только они дают skipped_too_small (не .gguf/.safetensors)
+_PICKLE_EXTS = frozenset({
+    ".pkl", ".pickle", ".joblib", ".dill",
+    ".pt", ".pth", ".bin", ".ckpt",
+})
+
+# P0-1: pickle-расширения — только они дают skipped_too_small (не .gguf/.safetensors)
+_PICKLE_EXTS = frozenset({
+    ".pkl", ".pickle", ".joblib", ".dill",
+    ".pt", ".pth", ".bin", ".ckpt",
+})
+
 
 def find_model_files(
     directory: Path,
@@ -28,23 +40,29 @@ def find_model_files(
     min_size: int = MIN_SIZE,
     include_ext: set[str] | None = None,
     exclude_ext: set[str] | None = None,
-) -> list[Path]:
+    return_skipped: bool = False,
+) -> list[Path] | tuple[list[Path], list[Path]]:
     """Рекурсивно находит все файлы моделей в директории.
 
     Args:
         directory: корневая папка для поиска
         exclude_dirs: папки, которые нужно исключить (например, quarantine)
         min_size: минимальный размер файла в байтах (H3, по умолчанию 1 МБ)
+        return_skipped: если True — возвращает (files, skipped_small), где
+            skipped_small — файлы с pickle-расширением, отсечённые по min_size
+            (P0-1: не молча — audit должен дать skipped_too_small + код 1).
 
     Returns:
-        Отсортированный список путей к файлам моделей.
+        Отсортированный список путей к файлам моделей (или (files, skipped)
+        при return_skipped=True).
     """
     if not directory.is_dir():
-        return []
+        return ([], []) if return_skipped else []
 
     # H1: расширения, которые сканируем (даже если нет header-проверки)
     EXTRA_EXTENSIONS = {".onnx", ".h5", ".ggml", ".tflite", ".msgpack"}
     extensions = all_supported_extensions() | EXTRA_EXTENSIONS
+    skipped_small: list[Path] = []
     if include_ext:
         extensions = extensions & include_ext
     if exclude_ext:
@@ -83,6 +101,9 @@ def find_model_files(
         # H3: отсекаем мелкие файлы
         try:
             if file_path.stat().st_size < min_size:
+                # P0-1: не молча — pickle-расширения → skipped_small
+                if return_skipped and file_path.suffix.lower() in _PICKLE_EXTS:
+                    skipped_small.append(file_path)
                 continue
         except OSError:
             continue
@@ -93,6 +114,8 @@ def find_model_files(
 
         results.append(file_path)
 
+    if return_skipped:
+        return sorted(results), sorted(skipped_small)
     return sorted(results)
 
 
