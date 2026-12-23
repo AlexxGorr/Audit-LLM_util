@@ -74,6 +74,7 @@ def read_last_audit(log_path: Path) -> dict | None:
                 "path": ev.get("path", "?"),
                 "check": ev.get("check", "?"),
                 "message": ev.get("message", ""),
+                "fail_reason": ev.get("fail_reason"),
             })
         elif event == "modified_detected":
             modified.append({
@@ -87,24 +88,43 @@ def read_last_audit(log_path: Path) -> dict | None:
         elif event == "quarantined":
             quarantined.append(ev.get("path", "?"))
 
+    # P0-5: fail_mode / unverified_reason из check_failures
+    fail_modes: dict[str, str] = {}
+    unverified: set[str] = set()
+    for f in failures:
+        fr = f.get("fail_reason")
+        if fr == "critical":
+            fail_modes[f["path"]] = "gadget_found"
+        elif fr == "fail_closed":
+            fail_modes[f["path"]] = "stream_not_exhausted"
+        msg = f.get("message", "")
+        if "truncated" in msg:
+            unverified.add("truncated_stream")
+        if "budget" in msg:
+            unverified.add("budget_exceeded")
+
+    from auditllm.core import _scanner_version  # локально — избежать цикла
     return {
         "started_at": cycle[0].get("ts", ""),
         "finished_at": finished_at,
-        "scan_started": next(
-            (e for e in cycle if e.get("event") == "scan_started"), {}
-        ),
-        "scan_finished": next(
-            (e for e in cycle if e.get("event") == "scan_finished"), None
-        ),
-        "events_count": len(cycle),
-        "summary": {
-            "check_failures": failures,
-            "modified": modified,
-            "added": added,
-            "removed": removed,
-            "quarantined": quarantined,
-        },
-    }
+    "scan_started": next(
+        (e for e in cycle if e.get("event") == "scan_started"), {}
+    ),
+    "scan_finished": next(
+        (e for e in cycle if e.get("event") == "scan_finished"), None
+    ),
+    "events_count": len(cycle),
+    "summary": {
+        "check_failures": failures,
+        "modified": modified,
+        "added": added,
+        "removed": removed,
+        "quarantined": quarantined,
+        "scanner_version": _scanner_version(),
+        "fail_mode": fail_modes,
+        "unverified_reason": sorted(unverified),
+    },
+}
 
 
 
