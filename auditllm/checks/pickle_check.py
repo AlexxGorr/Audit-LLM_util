@@ -114,8 +114,9 @@ class PickleCheck(Check):
 
         if not walk.streams:
             torch_findings, torch_version, torch_unsafe = self._check_torch_version(file_path)
+            unpickler_findings, unpickler_override = self._check_unpickler_override(file_path)
             return self._verdict.build(
-                findings=list(container_findings) + torch_findings,
+                findings=list(container_findings) + torch_findings + unpickler_findings,
                 ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
                 parse_warnings=[
                                    w for w in walk.warnings
@@ -139,6 +140,7 @@ class PickleCheck(Check):
                     "torch_version_target": "unknown",  # P0-2: целевое окружение не проверено
                     "torch_weights_only_unsafe": torch_unsafe,
                     "ext_registry_unresolved": False,  # P0-F: EXT* не встречен (нет потоков)
+                    "unpickler_override_present": unpickler_override,  # P0-4: соседний .py
                 },
             )
 
@@ -195,6 +197,8 @@ class PickleCheck(Check):
             )
             all_findings.extend(self._rules.evaluate(emu.events, rctx))
 
+        unpickler_findings, unpickler_override = self._check_unpickler_override(file_path)
+        all_findings.extend(unpickler_findings)
         result = self._verdict.build(
             findings=all_findings,
             ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
@@ -213,6 +217,7 @@ class PickleCheck(Check):
                 "torch_version_target": "unknown",  # P0-2: целевое окружение не проверено
                 "torch_weights_only_unsafe": torch_unsafe,
                 "ext_registry_unresolved": ext_unresolved,  # P0-F: EXT* встречен
+                "unpickler_override_present": unpickler_override,  # P0-4: соседний .py
             },
         )
         result.duration_ms = duration_ms
@@ -258,5 +263,52 @@ class PickleCheck(Check):
                 ),
             ], ver_str, True
         return [], ver_str, False
+
+
+    @staticmethod
+    def _check_unpickler_override(
+        file_path: Path,
+    ) -> tuple[list[Finding], bool]:
+        """P0-4: unpickler override рядом с pickle-файлом.
+
+        find_class override / copyreg.dispatch_table / кастомный Unpickler —
+        не в потоке, а в соседнем .py. Вердикт «поток чист» читается как
+        «файл безопасен» — но unpickler.py рядом исполняет гаджет.
+        Эвристика: grep по find_class/dispatch_table/Unpickler в *.py того же
+        каталога (file_path.parent). Не анализ — флаг наличия.
+
+        Возвращает (findings, unpickler_override_present).
+        """
+        findings: list[Finding] = []
+        parent = file_path.parent
+        try:
+            py_files = list(parent.glob("*.py"))
+        except OSError:
+            return [], False
+        if not py_files:
+            return [], False
+        needles = ("find_class", "dispatch_table", "Unpickler")
+        hit: Path | None = None
+        for py in py_files:
+            try:
+                text = py.read_text(errors="ignore")
+            except OSError:
+                continue
+            if any(n in text for n in needles):
+                hit = py
+                break
+        if hit is None:
+            return [], False
+        findings.append(Finding(
+            severity="major",
+            code="unpickler_override_present",
+            message=(
+                f"unpickler override рядом с pickle-файлом: {hit.name} "
+                f"(find_class/dispatch_table/Unpickler). "
+                f"Поток чист, но вердикт не валиден — гаджет в соседнем .py."
+            ),
+            pos=-1,
+        ))
+        return findings, True
 
 
