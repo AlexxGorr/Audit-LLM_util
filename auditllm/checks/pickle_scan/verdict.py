@@ -79,6 +79,19 @@ class VerdictAggregator:
         # (truncated_stream/budget_exceeded/...): [!] vs [!~].
         if status == "fail":
             details["fail_reason"] = "critical" if critical else "fail_closed"
+            # P0-5: fail_mode — различать «нашли» vs «не дошли»
+            details["fail_mode"] = (
+                "gadget_found" if critical else "stream_not_exhausted"
+            )
+        # P0-5: unverified_reason — fail-closed причины (truncated/budget)
+        unverified: list[str] = []
+        for w in warnings + list(parse_warnings):
+            if isinstance(w, dict) and w.get("type") in (
+                "truncated_stream", "budget_exceeded",
+            ):
+                unverified.append(w["type"])
+        if unverified:
+            details["unverified_reason"] = sorted(set(unverified))
 
         if status == "fail":
             if critical:

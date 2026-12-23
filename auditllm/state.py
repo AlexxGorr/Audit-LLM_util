@@ -59,6 +59,9 @@ def build_state(results: dict, models_dir: Path) -> dict:
                     "inner_files": details.get("inner_files", [])[:10],
                     # P0-hotfix-label: различать fail critical vs fail-closed
                     "fail_reason": details.get("fail_reason"),
+                    # P0-5: fail_mode + unverified_reason (compliance)
+                    "fail_mode": details.get("fail_mode"),
+                    "unverified_reason": details.get("unverified_reason"),
                 }
                 if "note" in details:
                     summary["note"] = details["note"]

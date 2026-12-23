@@ -2422,10 +2422,37 @@ def _print_report_table(results: list) -> None:
             print()
 
 
+def _scanner_version() -> str:
+    """P0-5: версия утилиты для compliance-отчёта."""
+    try:
+        import importlib.metadata
+        return importlib.metadata.version("audit-llm")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
 def _print_report_json(results: list, state: dict) -> None:
     """JSON-вывод."""
+    # P0-5: summary для compliance — версия + fail_mode + unverified_reason
+    fail_modes: dict[str, str] = {}
+    unverified: set[str] = set()
+    for file_res in results:
+        pickle_res = (file_res.get("checks") or {}).get("pickle") or {}
+        if not isinstance(pickle_res, dict):
+            continue
+        fm = pickle_res.get("fail_mode")
+        if fm:
+            fail_modes[file_res["path"]] = fm
+        for r in (pickle_res.get("unverified_reason") or []):
+            unverified.add(r)
+    summary = {
+        "scanner_version": _scanner_version(),
+        "fail_mode": fail_modes,
+        "unverified_reason": sorted(unverified),
+    }
     output = {
         "count": len(results),
+        "summary": summary,
         "files": results,
     }
     print(json.dumps(output, indent=2, ensure_ascii=False))
