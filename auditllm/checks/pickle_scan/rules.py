@@ -420,6 +420,29 @@ class RuleEngine:
                     inner_file=ctx.inner_file,
                 ))
                 continue
+
+            # P0-3: SETITEM/BUILD на sys.modules → major fail-closed
+            # (подмена резолвера — «злая пара»; taint может быть CLEAN).
+            if (
+                    ev.sink_kind in ("SETITEM", "BUILD")
+                    and ev.module_attr == "sys.modules"
+            ):
+                if (ev.pos, "sys_modules_override") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="sys_modules_override",
+                    message=(
+                        f"{ev.sink_kind} on sys.modules "
+                        f"(taint={ev.taint.name}); подмена резолвера — "
+                        f"«злая пара» двух чистых потоков"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
+                continue
+
             if ev.taint == Taint.CLEAN:
                 continue
             # P1-20c: OBJ/BUILD на сетевые модули (smtplib/socket/signal/sqlite3)
@@ -444,6 +467,7 @@ class RuleEngine:
                     inner_file=ctx.inner_file,
                 ))
                 continue
+            
             # P1-19b: BUILD на _reconstructor/__newobj__ с tainted state → major
             # (они в SAFE_GLOBALS — build_unknown_state не сработает; отдельное правило)
             if (
