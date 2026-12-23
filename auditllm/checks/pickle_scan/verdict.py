@@ -31,6 +31,8 @@ _FAIL_CLOSED_CODES: frozenset[str] = frozenset({
     "container_duplicate_member",
     # P0-A: BUILD/OBJ на __main__-класс — fail-closed (major + V1a)
     "main_class_sink",
+    # P0-3: SETITEM/BUILD на sys.modules — fail-closed (major + V1a)
+    "sys_modules_override",
 })
 
 

@@ -390,10 +390,16 @@ class OpcodeEmulator:
             for _ in range(2):
                 if stack:
                     stack.pop()
+            # P0-3: module_attr — dict на стеке (после pop key/val) — для
+            # sys.modules (подмена резолвера — «злая пара»).
+            module_attr = stack[-1] if stack and isinstance(stack[-1], str) else None
             t_sink = max_taint(t_key, t_val)
-            if t_sink != Taint.CLEAN:
+            # P0-3: sys.modules — сток независимо от taint (подмена резолвера,
+            # значение может быть clean).
+            if t_sink != Taint.CLEAN or module_attr == "sys.modules":
                 res.events.append(OpcodeEvent(
                     "TAINT_SINK", pos, taint=t_sink, sink_kind="SETITEM",
+                    module_attr=module_attr,
                 ))
         elif name == "REDUCE":
             res.reduce_count += 1
