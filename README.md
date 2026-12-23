@@ -117,6 +117,8 @@ auditllm audit --exclude-ext .tmp            # исключить .tmp
 
 **Коды возврата:** `0` — чисто, `1` — added/removed, `2` — modified/fail проверок.
 
+Файл с pickle-расширением < `min_size` (дефолт 1 MB) → `skipped_too_small` + код `1` (не `0`); `--min-size 0` — проверить всё. `0` = проверено и чисто.
+
 ### `list` — реестр проверенных моделей
 
 ```bash
@@ -249,6 +251,8 @@ auditllm report model.gguf            # детали из state (мгновен�
 auditllm report model.gguf --json
 ```
 
+`report --json` — `summary`: `scanner_version` (версия утилиты), `fail_mode` (`gadget_found` — critical найден; `stream_not_exhausted` — fail-closed major, не дошли до конца потока), `unverified_reason` (`truncated_stream`/`budget_exceeded` — fail-closed причины). для compliance — без версии и `fail_mode` вердикт невоспроизводим; `[!]` vs `[!~]` различаются и в JSON.
+
 ### `reset` — сброс с бэкапом
 
 ```bash
@@ -335,6 +339,11 @@ Finding формируется **не** по факту присутствия �
 - **межпоточное состояние процесса** (`sys.modules`/monkeypatch — «злая пара» из двух чистых стримов);
 - **разрешение имён целевым unpickler'ом** (`find_class` override, `copyreg.dispatch_table`, кастомные unpickler'ы torch/dill/cloudpickle); `EXT*` — не резолвится (`ext_registry_unresolved`);
 - `torch < 2.6.0` + `torch.load(weights_only=True)` — **RCE** (CVE-2025-32434) → `torch_weights_only_unsafe` (`critical`); `weights_only=True` **безопасен** только с torch ≥ 2.6.0; **ложное чувство безопасности**; torch не установлен — skip.
+- файл с pickle-расширением < `min_size` (дефолт 1 MB) → `audit` **не** даёт `0` — `skipped_too_small` (fail-closed) + код `1`; `--min-size 0` — проверить всё. `0` = проверено и чисто.
+- `torch_weights_only_unsafe` — версия torch **сканера**; целевое окружение **не проверено** (`torch_version_target: "unknown"`); оговорка в `message`.
+- `sys_modules_override` — `SETITEM`/`BUILD` на `sys.modules` → major fail-closed (подмена резолвера — «злая пара»).
+- `unpickler_override_present` — соседний `.py` с `find_class`/`dispatch_table`/`Unpickler` → major (поток чист, но вердикт не валиден).
+- `report --json` — `summary` (`scanner_version`, `fail_mode` = `gadget_found`|`stream_not_exhausted`, `unverified_reason`).
 
 **`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`/`copyreg.dispatch_table`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; `major`, **не** fail-closed).
 
@@ -366,6 +375,8 @@ Finding формируется **не** по факту присутствия �
 - `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic  → `major`
 - `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
 - `torch_weights_only_unsafe` — `.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0` → `critical` (CVE-2025-32434, RCE); `importlib.metadata.version("torch")` (без `import torch`); torch не установлен — skip; `>= 2.6.0` — pass
+- `sys_modules_override` — `SETITEM`/`BUILD` на `sys.modules` → `major` (fail-closed, V1a) — подмена резолвера
+- `unpickler_override_present` — соседний `.py` с `find_class`/`dispatch_table`/`Unpickler` → `major` (поток чист, но вердикт не валиден)
 
 **Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2025-71325): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
 - `reduce_return_hard_block` — гаджет вернул `HARD_BLOCK` (например, pkgutil.resolve_name("os:system") → os.system) → `critical`
@@ -386,13 +397,13 @@ Finding формируется **не** по факту присутствия �
 
 **CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
-**Исключение для fail-closed (V1a):** коды, которые **не даунгрейдятся** политикой (fail в `balanced`/`permissive`): `taint_budget_exhausted`, `parse_error_fail_closed`, `memo_miss_fail_closed`, `unknown_opcode_fail_closed`, `data_plane_exec`, `truncated_stream`, `budget_exceeded`, `container_duplicate_member` (major-носители); `container_path_traversal` — `critical` → fail во всех политиках; `main_class_sink` (major + fail-closed, V1a).
+**Исключение для fail-closed (V1a):** ... `main_class_sink` (major + fail-closed, V1a); `sys_modules_override` (major + fail-closed, V1a).
 
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
 - `dangerous[]` — `critical` findings: ... `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args); `torch_weights_only_unsafe` (`.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0`)
-- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` (`__main__` + `BUILD`/`OBJ`, fail-closed); `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a);
+- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` (`__main__` + `BUILD`/`OBJ`, fail-closed); `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); sys_modules_override (major), unpickler_override_present (major), skipped_too_small — не Finding потока — audit-уровень (warnings[] audit — не PickleCheck).
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
 - `policy` — активная политика
 - `findings_count` — общее число findings
@@ -403,6 +414,11 @@ Finding формируется **не** по факту присутствия �
 - `torch_version` — версия установленного torch (`str` или `None` — не установлен)
 - `torch_weights_only_unsafe` — `True` если `torch < 2.6.0` + torch-расширение (`bool`)
 - `ext_registry_unresolved` — `True` если встречен `EXT1`/`EXT2`/`EXT4` (`bool`); реестр не резолвится
+- `torch_version_scanner` — версия torch сканера (`str` | `None`)
+- `torch_version_target` — `"unknown"` (целевое окружение не проверено)
+- `unpickler_override_present` — `True` если рядом `.py` с `find_class`/`dispatch_table`/`Unpickler` (`bool`)
+- `fail_mode` — `"gadget_found"` (critical) | `"stream_not_exhausted"` (fail-closed major) — при `fail`
+- `unverified_reason` — `["truncated_stream"]` / `["budget_exceeded"]` (fail-closed причины)
 
 **Статусы pickle (`[!]` vs `[!~]`):** `[!]` — `fail` от `critical` (`dangerous[]` непуст); `[!~]` — `fail` **fail-closed** от `major` + V1a (`truncated_stream`/`budget_exceeded`/`taint_budget_exhausted`/`parse_error_fail_closed`/…; `dangerous[]` пуст). `list`/`report`/`--findings` различают их; легенда — под таблицей `list`.
 
