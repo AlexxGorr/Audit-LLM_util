@@ -134,9 +134,11 @@ class PickleCheck(Check):
                     "containers": [],
                 },
                 extra_details={
-                    "torch_version": torch_version,
+                    "torch_version": torch_version,  # deprecated alias (если есть)
+                    "torch_version_scanner": torch_version,  # P0-2: чья версия
+                    "torch_version_target": "unknown",  # P0-2: целевое окружение не проверено
                     "torch_weights_only_unsafe": torch_unsafe,
-                    "ext_registry_unresolved": False,
+                    "ext_registry_unresolved": False,  # P0-F: EXT* не встречен (нет потоков)
                 },
             )
 
@@ -206,9 +208,11 @@ class PickleCheck(Check):
                 "containers": containers,
             },
             extra_details={
-                "torch_version": torch_version,
+                "torch_version": torch_version,  # deprecated alias (если есть)
+                "torch_version_scanner": torch_version,  # P0-2: чья версия
+                "torch_version_target": "unknown",  # P0-2: целевое окружение не проверено
                 "torch_weights_only_unsafe": torch_unsafe,
-                "ext_registry_unresolved": ext_unresolved,
+                "ext_registry_unresolved": ext_unresolved,  # P0-F: EXT* встречен
             },
         )
         result.duration_ms = duration_ms
@@ -246,7 +250,9 @@ class PickleCheck(Check):
                     message=(
                         f"torch {ver_str} < 2.6.0: torch.load(weights_only=True) "
                         f"небезопасен (CVE-2025-32434, RCE). "
-                        f"Обнови torch до >= 2.6.0 или не используй weights_only=True."
+                        f"Обнови torch до >= 2.6.0 или не используй weights_only=True. "
+                        f"Верно для окружения сканера (torch {ver_str}); "
+                        f"целевое окружение не проверено."
                     ),
                     pos=-1,
                 ),

@@ -78,3 +78,34 @@ def test_non_torch_extension_no_check(tmp_path, monkeypatch):
     res = PickleCheck().run(_write(tmp_path, "m.pkl", _payload()))
     assert "torch_weights_only_unsafe" not in _codes(res)
     assert res.details.get("torch_version") is None
+
+
+def test_torch_scanner_target_fields(tmp_path, monkeypatch):
+    """P0-2: torch_version_scanner (чья версия) + torch_version_target=unknown."""
+    import importlib.metadata
+    from auditllm.checks.pickle_check import PickleCheck
+    monkeypatch.setattr(importlib.metadata, "version",
+                        lambda name: "2.5.4" if name == "torch" else None)
+    p = tmp_path / "m.pth"
+    p.write_bytes(b"\x80\x04.")
+    res = PickleCheck().run(p)
+    assert res.details.get("torch_version_scanner") == "2.5.4"
+    assert res.details.get("torch_version_target") == "unknown"
+    # deprecated alias — не ломаем
+    assert res.details.get("torch_version") == "2.5.4"
+
+
+def test_torch_unsafe_message_has_caveat(tmp_path, monkeypatch):
+    """P0-2: message содержит оговорку «верно для окружения сканера;
+    целевое окружение не проверено»."""
+    import importlib.metadata
+    from auditllm.checks.pickle_check import PickleCheck
+    monkeypatch.setattr(importlib.metadata, "version",
+                        lambda name: "2.5.4" if name == "torch" else None)
+    p = tmp_path / "m.pth"
+    p.write_bytes(b"\x80\x04.")
+    res = PickleCheck().run(p)
+    items = list(res.details.get("dangerous", [])) + list(res.details.get("warnings", []))
+    f = next(x for x in items if x.get("type") == "torch_weights_only_unsafe")
+    assert "окружения сканера" in f["message"]
+    assert "целевое окружение не проверено" in f["message"]
