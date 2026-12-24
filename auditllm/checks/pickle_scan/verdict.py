@@ -56,11 +56,30 @@ class VerdictAggregator:
         status = self._status_for(policy, critical, major, minor)
 
         dangerous = [self._finding_to_dict(f) for f in critical]
-        warnings = (
-            [self._finding_to_dict(f) for f in major]
-            + [self._finding_to_dict(f) for f in minor]
-            + list(parse_warnings)
-        )
+        # P2-21 (G3): группировка warnings[] по (type, module) — сжатие повторов.
+        # parse_warnings (cancelled/no_pickle_stream/...) — не группируем.
+        # dangerous[] (critical) — не группируем (каждый важен).
+        _grouped: dict[tuple[str | None, str | None], dict] = {}
+        for f in major + minor:
+            d = self._finding_to_dict(f)
+            key = (d["type"], d.get("module"))
+            if key in _grouped:
+                g = _grouped[key]
+                g["count"] += 1
+                if len(g["positions"]) < 5:
+                    g["positions"].append(d.get("pos", -1))
+            else:
+                _grouped[key] = {
+                    "type": d["type"],
+                    "category": d.get("category"),
+                    "severity": d.get("severity"),
+                    "module": d.get("module"),
+                    "count": 1,
+                    "positions": [d.get("pos", -1)],
+                    "message": d.get("message", ""),
+                    "inner_file": d.get("inner_file"),
+                }
+        warnings = list(_grouped.values()) + list(parse_warnings)
 
         max_sev = "minor"
         for f in findings:
