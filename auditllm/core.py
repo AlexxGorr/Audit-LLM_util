@@ -1051,6 +1051,7 @@ def cmd_inspect(
         container: bool = False,
         pickle_policy: str | None = None,
         pickle_strict_allowlist: bool = False,
+        max_stream_bytes: int | None = None,
         progress: "ProgressReporter | None" = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
@@ -1098,12 +1099,15 @@ def cmd_inspect(
         return 1
 
     check_context: dict | None = None
-    if pickle_policy is not None or pickle_strict_allowlist:
+    if (pickle_policy is not None or pickle_strict_allowlist
+            or max_stream_bytes is not None):
         check_context = {}
         if pickle_policy is not None:
             check_context["pickle_policy"] = pickle_policy
         if pickle_strict_allowlist:
             check_context["pickle_strict_allowlist"] = True
+        if max_stream_bytes is not None:
+            check_context["pickle_max_stream_bytes"] = max_stream_bytes
 
     results = []
     use_progress = (
@@ -1753,6 +1757,8 @@ def _print_findings_table(results: list) -> None:
             fr = details.get("fail_reason")
             if fr == "fail_closed":
                 print("   fail-closed: major + V1a (не critical; dangerous[] пуст)")
+                if pickle_res.suggestion:
+                    print(f"   💡 {pickle_res.suggestion}")
             elif fr == "critical":
                 print("   critical: dangerous[] непуст — см. список ниже")
         print()
@@ -1795,6 +1801,8 @@ def _print_findings_table(results: list) -> None:
                 if msg and msg != module:
                     line += f" — {msg}"
                 print(f"      - {line}")
+                if item.get("suggestion"):
+                    print(f"      💡 {item['suggestion']}")
             print()
 
     if not any_findings:
