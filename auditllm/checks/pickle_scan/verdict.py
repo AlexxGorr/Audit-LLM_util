@@ -35,6 +35,18 @@ _FAIL_CLOSED_CODES: frozenset[str] = frozenset({
     "sys_modules_override",
 })
 
+# P2-21 (G3): suggestion по типу warning (краткое действие)
+_WARNING_SUGGESTIONS = {
+    "truncated_stream": "увеличь pickle_max_stream_bytes (inspect --max-stream-bytes) — проверить весь поток",
+    "budget_exceeded": "увеличь pickle_unpack_budget_mb / pickle_max_stream_bytes",
+    "soft_major": "легитимный torch/numpy — ожидаемо для balanced; проверь module вручную",
+    "many_reduces": "норма для state_dict (сотни тензоров) — ожидаемо",
+    "unknown_import": "minor — не в allowlist; проверь SAFE_GLOBALS",
+    "sys_modules_override": "подмена резолвера — проверь SETITEM/BUILD в disasm",
+    "unpickler_override_present": "проверь unpickler.py рядом — find_class/dispatch_table",
+    "skipped_too_small": "--min-size 0 — проверить всё",
+}
+
 
 class VerdictAggregator:
     """Собирает CheckResult из findings + метаданных обхода."""
@@ -78,6 +90,7 @@ class VerdictAggregator:
                     "positions": [d.get("pos", -1)],
                     "message": d.get("message", ""),
                     "inner_file": d.get("inner_file"),
+                    "suggestion": _WARNING_SUGGESTIONS.get(d["type"]),  # P2-21 (G3)
                 }
         warnings = list(_grouped.values()) + list(parse_warnings)
 
@@ -119,12 +132,26 @@ class VerdictAggregator:
                     "Удали или проверь в песочнице (inspect --search)"
                 )
             else:
-                suggestion = (
-                    "⚠️ fail-closed: major + V1a "
-                    "(truncated_stream/budget_exceeded/...) — не critical, "
-                    "но fail: promote откажет без --force. "
-                    "Проверь вручную: auditllm inspect <file> --findings"
-                )
+                ur = details.get("unverified_reason") or []
+                if "truncated_stream" in ur:
+                    suggestion = (
+                        "⚠️ fail-closed: поток обрезан (truncated_stream) — "
+                        "не проверен до конца. Увеличь pickle_max_stream_bytes "
+                        "(context / inspect --max-stream-bytes) или проверь вручную: "
+                        "auditllm inspect <file> --disasm"
+                    )
+                elif "budget_exceeded" in ur:
+                    suggestion = (
+                        "⚠️ fail-closed: бюджет распаковки исчерпан (budget_exceeded) — "
+                        "увеличь pickle_unpack_budget_mb / pickle_max_stream_bytes "
+                        "или проверь вручную: auditllm inspect <file> --disasm"
+                    )
+                else:
+                    suggestion = (
+                        "⚠️ fail-closed: major + V1a — не critical, но fail: "
+                        "promote откажет без --force. "
+                        "Проверь вручную: auditllm inspect <file> --findings"
+                    )
             return CheckResult(
                 status="fail",
                 message=(

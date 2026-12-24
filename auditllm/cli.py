@@ -569,6 +569,12 @@ def inspect(
              "Независим от --pickle-policy.",
         rich_help_panel="Inspect Behavior",
     ),
+    max_stream_bytes: int | None = typer.Option(
+        None, "--max-stream-bytes",
+        help="Переопределить pickle_max_stream_bytes (дефолт 50 MB) — "
+             "проверить больший поток (inspect, не audit).",
+        rich_help_panel="Inspect Behavior",
+    ),
     as_json: bool = typer.Option(
         False, "--json",
         help="Вывод в JSON (для CI/CD)",
@@ -661,6 +667,7 @@ def inspect(
         container=container,
         pickle_policy=pickle_policy,
         pickle_strict_allowlist=pickle_strict_allowlist,
+        max_stream_bytes=max_stream_bytes,
         progress=progress if no_progress else None,
     ))
 

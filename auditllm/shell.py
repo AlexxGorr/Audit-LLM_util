@@ -271,6 +271,7 @@ class AuditShell:
         check_names = None
         search = None
         pickle_policy = None
+        max_stream_bytes = None
         paths = []
         i = 0
         while i < len(args):
@@ -282,6 +283,13 @@ class AuditShell:
                 i += 2
             elif args[i] == "--pickle-policy" and i + 1 < len(args):
                 pickle_policy = args[i + 1]
+                i += 2
+            elif args[i] == "--max-stream-bytes" and i + 1 < len(args):
+                try:
+                    max_stream_bytes = int(args[i + 1])
+                except ValueError:
+                    print(f"🚨 --max-stream-bytes: недопустимое значение {args[i+1]!r}.")
+                    return
                 i += 2
             elif args[i].startswith("--"):
                 i += 1
@@ -340,6 +348,7 @@ class AuditShell:
             container=container,
             pickle_policy=pickle_policy,
             pickle_strict_allowlist=pickle_strict_allowlist,
+            max_stream_bytes=max_stream_bytes,
             progress=progress,
         )
         if code != 0:
