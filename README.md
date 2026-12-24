@@ -188,6 +188,8 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
    - `truncated_stream` / `budget_exceeded` — **fail-closed** (V1a): `major` → `fail` в `balanced`/`permissive`; это защита (файл > 50 MB stream / > 200 MB unpack), но вердикт — **fail**;
    - `memo_miss` — **теперь `critical`** (`memo_miss_fail_closed`, `dangerous[]`): `BINGET` неизвестного слота (рассинхрон эмулятора с CPython).
 
+`warnings[]` сгруппированы по `(type, module)` — `{type, category, severity, module, count, positions[:5], message, inner_file}`. `count` — сколько повторов (`truncated_stream` ×4 → 1 запись); `soft_major` с разными `module` — отдельные записи (не сжимаются). `parse_warnings`/`dangerous[]` — не группируются.
+
 3. **`inspect --disasm` — точечный grep по опасным global.** Точный вариант (с `\b` и `grep -v`, иначе сотни ложных строк).
    **В zsh/CLI** pipe работает; **в `auditllm shell` — нет** (используй `--search PATTERN`; pipe-токены попадают в пути и дают `file_not_found`):
 
@@ -403,8 +405,8 @@ Finding формируется **не** по факту присутствия �
 
 **Как читать `details`:**
 - `dangerous[]` — `critical` findings: ... `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args); `torch_weights_only_unsafe` (`.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0`)
-- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` (`__main__` + `BUILD`/`OBJ`, fail-closed); `reconstructor_tainted` (BUILD на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state); `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); sys_modules_override (major), unpickler_override_present (major), skipped_too_small — не Finding потока — audit-уровень (warnings[] audit — не PickleCheck).
-- **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`.
+- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` ... `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); sys_modules_override (major), unpickler_override_present (major), skipped_too_small — не Finding потока — audit-уровень (warnings[] audit — не PickleCheck). `warnings[]` сгруппированы по `(type, module)` — `{type, category, severity, module, count, positions[:5], message, inner_file}`; `parse_warnings`/`dangerous[]` — не группируются.
+- **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`. `warnings[]` сгруппированы по `(type, module)` — `count` показывает повторы (`truncated_stream` ×4 → 1 запись; `soft_major` с разными `module` — не сжимаются).
 - `policy` — активная политика
 - `findings_count` — общее число findings
 - `inner_files` — первые 10 имён внутри контейнера
