@@ -1052,6 +1052,7 @@ def cmd_inspect(
         pickle_policy: str | None = None,
         pickle_strict_allowlist: bool = False,
         max_stream_bytes: int | None = None,
+        max_unpack_budget_mb: int | None = None,
         progress: "ProgressReporter | None" = None,
 ) -> int:
     """Просмотр файлов без сохранения. Возвращает код выхода."""
@@ -1100,7 +1101,7 @@ def cmd_inspect(
 
     check_context: dict | None = None
     if (pickle_policy is not None or pickle_strict_allowlist
-            or max_stream_bytes is not None):
+            or max_stream_bytes is not None or max_unpack_budget_mb is not None):
         check_context = {}
         if pickle_policy is not None:
             check_context["pickle_policy"] = pickle_policy
@@ -1108,6 +1109,8 @@ def cmd_inspect(
             check_context["pickle_strict_allowlist"] = True
         if max_stream_bytes is not None:
             check_context["pickle_max_stream_bytes"] = max_stream_bytes
+        if max_unpack_budget_mb is not None:
+            check_context["pickle_unpack_budget_mb"] = max_unpack_budget_mb
 
     results = []
     use_progress = (
@@ -1758,7 +1761,21 @@ def _print_findings_table(results: list) -> None:
             if fr == "fail_closed":
                 print("   fail-closed: major + V1a (не critical; dangerous[] пуст)")
                 if pickle_res.suggestion:
-                    print(f"   💡 {pickle_res.suggestion}")
+                    from rich import box
+                    from rich.console import Console
+                    from rich.panel import Panel
+                    from rich.text import Text
+                    # ⚠️ убран из текста рамки (остаётся в report/audit);
+                    # текст ярче рамки — grey70 vs border grey50
+                    text = pickle_res.suggestion.lstrip("⚠️ ").strip()
+                    Console().print(Panel(
+                        Text(text, style="bright_white"),
+                        title="💡",
+                        title_align="left",
+                        box=box.ROUNDED,
+                        border_style="grey50",
+                        padding=(0, 1),
+                    ))
             elif fr == "critical":
                 print("   critical: dangerous[] непуст — см. список ниже")
         print()
@@ -1802,7 +1819,7 @@ def _print_findings_table(results: list) -> None:
                     line += f" — {msg}"
                 print(f"      - {line}")
                 if item.get("suggestion"):
-                    print(f"      💡 {item['suggestion']}")
+                    print(f"          💡 {item['suggestion']}")
             print()
 
     if not any_findings:
@@ -2037,16 +2054,20 @@ def _print_list_table(models_dir, models, summary):
         all_checks.update(m["checks"].keys())
     check_names = sorted(all_checks)
 
-    table = Table(show_header=True, header_style="bold", box=box.SIMPLE, border_style='dim')
-    table.add_column("#", style="dim", width=3)
-    table.add_column("Имя")
-    table.add_column("Размер", justify="right")
-    table.add_column("Наличие", justify="center")
-    table.add_column("Эталон", justify="center")
+    table = Table(
+        show_header=True, header_style="bold",
+        box=box.SIMPLE, border_style='dim',
+        expand=True,
+    )
+    table.add_column("#", style="dim", width=3, no_wrap=True)
+    table.add_column("Имя", ratio=3, no_wrap=True, overflow="ellipsis")
+    table.add_column("Размер", justify="right", no_wrap=True)
+    table.add_column("Наличие", justify="center", no_wrap=True)
+    table.add_column("Эталон", justify="center", no_wrap=True)
     for name in check_names:
-        table.add_column(name, justify="center")
-    table.add_column("Time", justify="right")
-    table.add_column("Последняя проверка", justify="right")
+        table.add_column(name, justify="center", no_wrap=True)
+    table.add_column("Time", justify="right", no_wrap=True)
+    table.add_column("Последняя проверка", justify="right", no_wrap=True)
 
     for i, m in enumerate(models, 1):
         row = [
@@ -2133,12 +2154,16 @@ def _print_inbox_table(models_dir, models, summary):
         _print_tips([f"Положи модели в {models_dir}"])
         return
 
-    table = Table(show_header=True, header_style="bold", box=box.SIMPLE, border_style='dim')
-    table.add_column("#", style="dim", width=3)
-    table.add_column("Имя")
-    table.add_column("Размер", justify="right")
-    table.add_column("Реестр", justify="center")
-    table.add_column("Эталон", justify="center")
+    table = Table(
+        show_header=True, header_style="bold",
+        box=box.SIMPLE, border_style='dim',
+        expand=True,
+    )
+    table.add_column("#", style="dim", width=3, no_wrap=True)
+    table.add_column("Имя", ratio=3, no_wrap=True, overflow="ellipsis")
+    table.add_column("Размер", justify="right", no_wrap=True)
+    table.add_column("Реестр", justify="center", no_wrap=True)
+    table.add_column("Эталон", justify="center", no_wrap=True)
 
     for i, m in enumerate(models, 1):
         table.add_row(
