@@ -125,13 +125,13 @@ def print_report(diff: dict, results: dict) -> None:
         tbl.add_column("skip", justify="right", no_wrap=True, width=10)
         for check_name in sorted(agg):
             counts = agg[check_name]
-            fail_cell = f"[!] × {counts['fail']}" if counts["fail"] else "-"
+            fail_cell = f"[!] × {counts['fail']:>2}" if counts["fail"] else "-"
             tbl.add_row(
                 check_name,
-                f"[OK] × {counts['pass']}" if counts["pass"] else "-",
+                f"[OK] × {counts['pass']:>2}" if counts["pass"] else "-",
                 fail_cell,
-                f"[?] × {counts['warn']}" if counts["warn"] else "-",
-                f"[--] × {counts['skip']}" if counts["skip"] else "-",
+                f"[?] × {counts['warn']:>2}" if counts["warn"] else "-",
+                f"[--] × {counts['skip']:>2}" if counts["skip"] else "-",
             )
         Console().print(tbl)
         pickle_fc = agg.get("pickle", {}).get("fail_closed", 0)
