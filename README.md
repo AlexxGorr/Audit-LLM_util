@@ -160,8 +160,12 @@ auditllm inspect model.pth --container                      # дерево вл�
 auditllm inspect model.gguf --show hash --no-progress       # без прогресс-бара
 ```
 
+**Большие потоки:** `--max-stream-bytes` N (дефолт 50 MB) и `--max-unpack-budget-mb N` (дефолт 200 MB) — переопределить лимиты inspect (не audit). Для файла > 50 MB — truncated_stream (fail-closed); для распаковки > 200 MB — budget_exceeded. Проверить весь поток: `auditllm inspect <file> --max-stream-bytes 600000000 --max-unpack-budget-mb 600 --findings`.
+
 **Ручной анализ:** `--search PATTERN` — поиск по `header.metadata` и `pickle.disassembly`.  
+
 **Режимы вывода pickle:** `--findings` (только findings), `--disasm` (весь поток опкодов), `--container` (дерево контейнеров). Взаимоисключающие с `--json` и между собой.
+
 #### Ручная проверка pickle: что искать
 
 `inspect` уже прогнал опкоды и сформировал `dangerous[]` (critical) и `warnings[]` (major/minor). Ручная проверка **не** заменяет `inspect`, но помогает **перепроверить** подозрительный файл (недоверенный источник, «fine-tuned» от третьего лица).

@@ -272,6 +272,7 @@ class AuditShell:
         search = None
         pickle_policy = None
         max_stream_bytes = None
+        max_unpack_budget_mb = None
         paths = []
         i = 0
         while i < len(args):
@@ -288,7 +289,14 @@ class AuditShell:
                 try:
                     max_stream_bytes = int(args[i + 1])
                 except ValueError:
-                    print(f"🚨 --max-stream-bytes: недопустимое значение {args[i+1]!r}.")
+                    print(f"🚨 --max-stream-bytes: недопустимое значение {args[i + 1]!r}.")
+                    return
+                i += 2
+            elif args[i] == "--max-unpack-budget-mb" and i + 1 < len(args):
+                try:
+                    max_unpack_budget_mb = int(args[i + 1])
+                except ValueError:
+                    print(f"🚨 --max-unpack-budget-mb: недопустимое значение {args[i + 1]!r}.")
                     return
                 i += 2
             elif args[i].startswith("--"):
@@ -349,6 +357,7 @@ class AuditShell:
             pickle_policy=pickle_policy,
             pickle_strict_allowlist=pickle_strict_allowlist,
             max_stream_bytes=max_stream_bytes,
+            max_unpack_budget_mb=max_unpack_budget_mb,
             progress=progress,
         )
         if code != 0:

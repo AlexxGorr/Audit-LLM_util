@@ -575,6 +575,12 @@ def inspect(
              "проверить больший поток (inspect, не audit).",
         rich_help_panel="Inspect Behavior",
     ),
+    max_unpack_budget_mb: int | None = typer.Option(
+        None, "--max-unpack-budget-mb",
+        help="Переопределить pickle_unpack_budget_mb (дефолт 200 MB) — "
+             "распаковать больший контейнер (inspect, не audit).",
+        rich_help_panel="Inspect Behavior",
+    ),
     as_json: bool = typer.Option(
         False, "--json",
         help="Вывод в JSON (для CI/CD)",
@@ -668,6 +674,7 @@ def inspect(
         pickle_policy=pickle_policy,
         pickle_strict_allowlist=pickle_strict_allowlist,
         max_stream_bytes=max_stream_bytes,
+        max_unpack_budget_mb=max_unpack_budget_mb,
         progress=progress if no_progress else None,
     ))
 
