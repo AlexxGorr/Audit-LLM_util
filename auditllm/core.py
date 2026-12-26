@@ -116,24 +116,15 @@ def print_report(diff: dict, results: dict) -> None:
     if agg:
         print("🔒 ПРОВЕРКИ БЕЗОПАСНОСТИ:")
         from rich.console import Console
-        from rich.table import Table
-        tbl = Table(show_header=False, box=None, padding=(0, 1), pad_edge=False)
-        tbl.add_column("check", style="bold", no_wrap=True, width=10)
-        tbl.add_column("ok", justify="right", no_wrap=True, width=10)
-        tbl.add_column("fail", justify="right", no_wrap=True, width=10)
-        tbl.add_column("warn", justify="right", no_wrap=True, width=10)
-        tbl.add_column("skip", justify="right", no_wrap=True, width=10)
         for check_name in sorted(agg):
             counts = agg[check_name]
-            fail_cell = f"[!] × {counts['fail']:>2}" if counts["fail"] else "-"
-            tbl.add_row(
-                check_name,
-                f"[OK] × {counts['pass']:>2}" if counts["pass"] else "-",
-                fail_cell,
-                f"[?] × {counts['warn']:>2}" if counts["warn"] else "-",
-                f"[--] × {counts['skip']:>2}" if counts["skip"] else "-",
+            ok = f"[OK] × {counts['pass']:>2}" if counts["pass"] else "-"
+            fail = f"[!] × {counts['fail']:>2}" if counts["fail"] else "-"
+            warn = f"[?] × {counts['warn']:>2}" if counts["warn"] else "-"
+            skip = f"[--] × {counts['skip']:>2}" if counts["skip"] else "-"
+            Console().print(
+                f"[bold]{check_name:<10}[/bold] {ok:>12} {fail:>12} {warn:>12} {skip:>12}"
             )
-        Console().print(tbl)
         pickle_fc = agg.get("pickle", {}).get("fail_closed", 0)
         if pickle_fc:
             Console().print(
