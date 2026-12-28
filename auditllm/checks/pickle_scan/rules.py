@@ -147,6 +147,12 @@ SOFT_MODULES_MAJOR: dict[str, str] = {
     "torch": "external load",           # generic torch.*
 }
 
+_DILL_GADGETS: frozenset[str] = frozenset({
+    "__builtin__.__main__",
+    "dill._dill._create_function",
+    "dill._dill._create_code",
+})
+
 # minor — warning при balanced, не fail
 SOFT_MODULES_MINOR: dict[str, str] = {
     "sys": "interpreter internals",
@@ -609,6 +615,32 @@ class RuleEngine:
         # сохраняет soft_major.
         if full in DATA_PLANE_CALLABLES and ev.pos in dp_positions:
             return None
+        # P0-2.2: dill — не pickle; не эмулируется как pickle-совместимый.
+        # dill-гаджет (__main__-callable / _create_function / _create_code) —
+        # unknown_global_strict (major, warnings[]); прочие dill.* — unsupported_format.
+        _DILL_GADGETS = {
+            "__builtin__.__main__",
+            "dill._dill._create_function",
+            "dill._dill._create_code",
+        }
+        if full in _DILL_GADGETS:
+            return Finding(
+                severity="major",
+                code=f"{code_prefix}unknown_global_strict" if code_prefix else "unknown_global_strict",
+                message=f"{full} (dill gadget; dill — не pickle)",
+                pos=ev.pos,
+                module_attr=full,
+                inner_file=ctx.inner_file,
+            )
+        if module == "dill":
+            return Finding(
+                severity="major",
+                code="unsupported_format",
+                message="dill — не pickle; не эмулируется как pickle-совместимый",
+                pos=ev.pos,
+                module_attr=full,
+                inner_file=ctx.inner_file,
+            )
         if module in SOFT_MODULES_MAJOR:
             return Finding(
                 severity="major",
