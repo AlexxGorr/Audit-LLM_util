@@ -112,11 +112,19 @@ class PickleCheck(Check):
                 ))
                 consumed_warning_types.add(wtype)
 
+        dill_findings: list[Finding] = []
+        if file_path.suffix.lower() == ".dill":
+            dill_findings.append(Finding(
+                severity="major",
+                code="unsupported_format",
+                message="dill — не pickle; не эмулируется как pickle-совместимый",
+                pos=-1,
+            ))
         if not walk.streams:
             torch_findings, torch_version, torch_unsafe = self._check_torch_version(file_path)
             unpickler_findings, unpickler_override = self._check_unpickler_override(file_path)
             return self._verdict.build(
-                findings=list(container_findings) + torch_findings + unpickler_findings,
+                findings=list(container_findings) + torch_findings + unpickler_findings + dill_findings,
                 ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
                 parse_warnings=[
                                    w for w in walk.warnings
@@ -204,6 +212,7 @@ class PickleCheck(Check):
 
         unpickler_findings, unpickler_override = self._check_unpickler_override(file_path)
         all_findings.extend(unpickler_findings)
+        all_findings.extend(dill_findings)
         result = self._verdict.build(
             findings=all_findings,
             ctx=RuleContext(policy=policy, strict_allowlist=strict_allowlist),
