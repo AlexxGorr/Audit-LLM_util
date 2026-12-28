@@ -6,7 +6,7 @@
 
 - **Целостность** — не изменился ли файл с момента последней проверки (SHA-256 + HMAC-подписанный эталон)
 - **Формат** — валиден ли заголовок (GGUF, safetensors) + метаданные модели
-- **Безопасность** — статический анализ pickle-кода в `.pt`/`.pth`/`.bin`/`.ckpt`/`.pkl`/`.joblib`/`.dill` и контейнерах (ZIP/TAR/GZIP/NPY)
+- **Безопасность** — статический анализ pickle-кода в `.pt`/`.pth`/`.bin`/`.ckpt`/`.pkl`/`.joblib` и контейнерах (ZIP/TAR/GZIP/NPY); `.dill` — **не pickle** (не эмулируется как pickle-совместимый; `unsupported_format`)
 
 ## Возможности
 
@@ -314,7 +314,8 @@ safetensors не имеет фиксированной сигнатуры: пе�
 Finding формируется **не** по факту присутствия опасного имени, а **когда tainted-значение достигает стока** (`REDUCE`/`BUILD`/`SETITEM`/`OBJ`/`INST`). Константная строка `'os.system'`, снятая `POP` до `REDUCE`, **не** даёт `critical`.
 
 Поддерживает:
-- **«Сырой» pickle:** `.pkl`, `.pickle`, `.joblib`, `.dill`
+- **«Сырой» pickle:** `.pkl`, `.pickle`, `.joblib`
+- **`.dill`** — dill — **не pickle** (не эмулируется как pickle-совместимый): `unsupported_format` (`major`, `warnings[]`); dill-гаджет (`__builtin__.__main__` / `dill._dill._create_function` / `_create_code`) → `unknown_global_strict` (`major`, `warnings[]`); `dangerous[]` пуст
 - **PyTorch-чекпоинты:** `.pt`, `.pth`, `.bin`, `.ckpt` (ZIP-контейнеры)
 - **Контейнеры:** `.zip`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.7z`, `.npy`, `.npz`
   - классификация по **magic bytes**, не по расширению
@@ -322,7 +323,7 @@ Finding формируется **не** по факту присутствия �
   - бюджет распаковки 200 MB (`context["pickle_unpack_budget_mb"]`) — защита от Zip Bomb
   - лимит потока 50 MB (`context["pickle_max_stream_bytes"]`, дефолт `MAX_PICKLE_STREAM_BYTES`) — поток больше → `truncated_stream` (fail-closed, V1a)
 
-**Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже). base64/zlib-декодирование `BINBYTES` — **не** реализовано (калибровка на легитимных).
+**Что НЕ покрывает:** «отмывание» через легитимные библиотеки (`jsonpickle.decode` со строковым путём к функции, `torch.load` с `weights_only=False` и т.п.) — требует **динамической** проверки, **вне** статического анализа опкодов. Это **не** sandbox: код не выполняется, alias-analysis между потоками нет (агрегация по файлу — см. ниже). base64/zlib-декодирование `BINBYTES` — **не** реализовано (калибровка на легитимных). **dill** — не pickle: не эмулируется как pickle-совместимый; `unsupported_format` (major, `warnings[]`).
 
 **Python 3.14:** `pickletools.genops` урезан (68 опкодов; `BINARY_ADD`/`SLICE*`/`BUILD_STRING`/`BINBYTES8`/`SHORT_BINUNICODE` MISSING). `_pickle.loads` их **видит**. `PickleCheck.run` на `BINBYTES8`-payload → `parse_error_fail_closed` (fail-closed, безопасно; `_process`-юниты работают).
 
@@ -349,7 +350,7 @@ Finding формируется **не** по факту присутствия �
 - `torch_weights_only_unsafe` — версия torch **сканера**; целевое окружение **не проверено** (`torch_version_target: "unknown"`); оговорка в `message`.
 - `sys_modules_override` — `SETITEM`/`BUILD` на `sys.modules` → major fail-closed (подмена резолвера — «злая пара»).
 - `unpickler_override_present` — соседний `.py` с `find_class`/`dispatch_table`/`Unpickler` → major (поток чист, но вердикт не валиден).
-- `report --json` — `summary` (`scanner_version`, `fail_mode` = `gadget_found`|`stream_not_exhausted`, `unverified_reason`).
+- `report --json` — `summary` (`scanner_version`, `fail_mode` = `gadget_found`|`stream_not_exhausted`|`verdict_not_valid`, `unverified_reason`).
 
 **`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`/`copyreg.dispatch_table`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; `major`, **не** fail-closed).
 
@@ -375,7 +376,7 @@ Finding формируется **не** по факту присутствия �
 - `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; **не** fail-closed)
 - `exfil_sink` — `OBJ`/`BUILD` на `smtplib`/`socket`/`signal`/`sqlite3` с tainted args (`>= UNKNOWN`) → `critical` (exfil/backdoor)
 - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток; иначе `minor` в `permissive`
-- `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются (стек не рассинхронизируется; совместимость 3.12/3.13; 3.14 `genops` урезан)
+- `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются; taint **join** (`max_taint` по операндам, как на `REDUCE`); `BINBYTES*` с pickle magic (`0x80`) → `UNKNOWN` (не `CLEAN`); memo-join (`PUT`/`BINGET`) — унаследует уровень
 - `EXT*`/`PERSID`/`NEXT_BUFFER`/`BYTEARRAY8` → `UNKNOWN` (out-of-band ссылки резолвит целевой unpickler); `EXT1`/`EXT2`/`EXT4` → `details["ext_registry_unresolved"] = True` (реестр `copyreg._extension_registry` не резолвится — приватный, не гарантирован; вердикт **не** гарантирован)
 - `data_plane_exec` — `pickle.loads`/`marshal.loads`/`codecs.decode`/`zlib.decompress`/`compile`/`types.FunctionType`/`dill._create_function`/… + bytes/tainted args → `critical`
 - `nested_pickle_possible` / `nested_marshal_possible` — `BINBYTES*` с pickle/marshal magic  → `major`
@@ -423,10 +424,10 @@ Finding формируется **не** по факту присутствия �
 - `torch_version_scanner` — версия torch сканера (`str` | `None`)
 - `torch_version_target` — `"unknown"` (целевое окружение не проверено)
 - `unpickler_override_present` — `True` если рядом `.py` с `find_class`/`dispatch_table`/`Unpickler` (`bool`)
-- `fail_mode` — `"gadget_found"` (critical) | `"stream_not_exhausted"` (fail-closed major) — при `fail`
-- `unverified_reason` — `["truncated_stream"]` / `["budget_exceeded"]` (fail-closed причины)
+- `fail_mode` — `"gadget_found"` (critical) | `"stream_not_exhausted"` (fail-closed major) | `"verdict_not_valid"` (`unpickler_override_present`) — при `fail`/`warn`
+- `unverified_reason` — `["truncated_stream"]` / `["budget_exceeded"]` / `["unpickler_override_present"]`
 
-**Статусы pickle (`[!]` vs `[!~]`):** `[!]` — `fail` от `critical` (`dangerous[]` непуст); `[!~]` — `fail` **fail-closed** от `major` + V1a (`truncated_stream`/`budget_exceeded`/`taint_budget_exhausted`/`parse_error_fail_closed`/…; `dangerous[]` пуст). `list`/`report`/`--findings` различают их; легенда — под таблицей `list`.
+**Статусы pickle (`[!]` vs `[!~]` vs `[??]`):** `[!]` — `fail` от `critical` (`dangerous[]` непуст); `[!~]` — `fail` **fail-closed** от `major` + V1a (`truncated_stream`/`budget_exceeded`/`taint_budget_exhausted`/`parse_error_fail_closed`/…; `dangerous[]` пуст); `[??]` — `verdict_not_valid` (`unpickler_override_present`; `warn`, вердикт не валиден, не «чисто»). `list`/`report`/`--findings` различают их; легенда — под таблицей `list`.
 
 **Пример:**
 ```bash
@@ -435,13 +436,15 @@ auditllm inspect model.pth --json
 # → dangerous = [] (легитимная модель)
 ```
 
+`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **P1 (`load-check`)** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **вне** статического pickle-аудита. **P2** (many_globals, dispatch_table clean-state, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
+
 ## Коды возврата
 
 | Код | Значение |
 |-----|----------|
-| `0` | Всё чисто |
-| `1` | Есть отличия (added/removed), не критично |
-| `2` | Критично (modified, fail проверок, подпись эталона) |
+| `0` | Всё чисто (проверено и чисто) |
+| `1` | Есть отличия (added/removed), `warn`, `skipped_too_small`, `verdict_not_valid` (`unpickler_override_present`), fail-closed major (V1a) |
+| `2` | Критично (modified, `critical`/`dangerous[]` непуст, подпись эталона) |
 | `130` | Отменено пользователем (Ctrl+C) |
 
 ## Архитектура
