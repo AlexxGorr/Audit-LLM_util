@@ -102,6 +102,13 @@ def read_last_audit(log_path: Path) -> dict | None:
             unverified.add("truncated_stream")
         if "budget" in msg:
             unverified.add("budget_exceeded")
+    # P0-2.1: verdict_not_valid из check_done (pickle warn + unpickler_override_present)
+    for e in cycle:
+        if e.get("event") != "check_done":
+            continue
+        if e.get("fail_mode") == "verdict_not_valid":
+            fail_modes[e.get("path", "?")] = "verdict_not_valid"
+            unverified.add("unpickler_override_present")
 
     from auditllm.core import _scanner_version  # локально — избежать цикла
     return {

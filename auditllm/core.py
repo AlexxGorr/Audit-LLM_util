@@ -404,11 +404,17 @@ def cmd_audit(
     critical_check_failed = False
     major_check_failed = False
     skipped_too_small: list[str] = []
+    verdict_not_valid: list[str] = []
     for path, checks_res in results.items():
         if "_skipped_too_small" in checks_res:
             # P0-1: файл не проверен (размер < min_size) — не молча
             skipped_too_small.append(str(path))
             continue
+        pickle_res = checks_res.get("pickle")
+        if (pickle_res is not None
+                and (pickle_res.details or {}).get("unpickler_override_present")):
+            # P0-2.1: unpickler override -> вердикт невалиден -> код 1 (не 0)
+            verdict_not_valid.append(str(path))
         for check_name, check_res in checks_res.items():
             if check_res.status == "fail":
                 # P0-hotfix-label: fail_closed (major) — warning, critical — error
@@ -487,7 +493,8 @@ def cmd_audit(
 
     if diff["modified"] or critical_check_failed:
         return 2
-    if diff["added"] or diff["removed"] or major_check_failed or skipped_too_small:
+    if (diff["added"] or diff["removed"] or major_check_failed
+            or skipped_too_small or verdict_not_valid):
         return 1
     return 0
 
@@ -852,6 +859,11 @@ def cmd_list(
             "pickle_fail_reason": (
                 entry.get("checks", {}).get("pickle", {})
                 .get("details", {}).get("fail_reason")
+            ),
+            # P0-2.1: fail_mode для pickle (verdict_not_valid)
+            "pickle_fail_mode": (
+                entry.get("checks", {}).get("pickle", {})
+                .get("details", {}).get("fail_mode")
             ),
         })
 
@@ -1996,6 +2008,7 @@ STATUS_LABELS = {
     "pass": "[green][OK][/green]",
     "fail": "[red][!][/red]",
     "fail_closed": "[orange3][!~][/orange3]",   # P0-hotfix-label: fail-closed
+    "verdict_not_valid": "[magenta][??][/magenta]",  # P0-2.1: вердикт невалиден
     "warn": "[yellow][?][/yellow]",
     "skip": "[dim][--][/dim]",
     "stale": "[yellow][/][/yellow]",
@@ -2074,6 +2087,9 @@ def _print_list_table(models_dir, models, summary):
             if (name == "pickle" and status == "fail"
                     and m.get("pickle_fail_reason") == "fail_closed"):
                 row.append(STATUS_LABELS["fail_closed"])
+            elif (name == "pickle"
+                    and m.get("pickle_fail_mode") == "verdict_not_valid"):
+                row.append(STATUS_LABELS["verdict_not_valid"])
             else:
                 row.append(STATUS_LABELS.get(status, status))
         row.append(_format_duration_ms(m.get("file_duration_ms", 0)))
@@ -2108,7 +2124,8 @@ def _print_list_table(models_dir, models, summary):
         "Статусы pickle: [OK] — pass; [?] — warn (major/minor); "
         "[!] — fail (critical); [!~] — fail-closed (major, V1a: "
         "truncated_stream/budget_exceeded/...); [--] — skip; "
-        "[/] — stale (файл изменился после проверки)",
+        "[/] — stale (файл изменился после проверки); "
+        "[??] — verdict_not_valid (unpickler override рядом; не «чисто»)",
         markup=False,
     )
 
@@ -2302,12 +2319,19 @@ def run_checks(
                 progress.finish_check(status=res.status, fail_reason=fr)
 
             file_results[check.name] = res
-            logger.debug('check_done', extra={'extra_data': {
+            check_done_data = {
                 'path': str(relative),
                 'check': check.name,
                 'status': res.status,
                 'duration_ms': res.duration_ms,
-            }})
+            }
+            if check.name == 'pickle':
+                # P0-2.1: fail_mode / unverified_reason для report --json
+                check_done_data['fail_mode'] = (res.details or {}).get('fail_mode')
+                check_done_data['unverified_reason'] = (
+                    (res.details or {}).get('unverified_reason') or []
+                )
+            logger.debug('check_done', extra={'extra_data': check_done_data})
         result[str(relative)] = file_results
         if progress:
             progress.finish_file()
