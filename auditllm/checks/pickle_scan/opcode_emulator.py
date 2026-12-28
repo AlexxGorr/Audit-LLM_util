@@ -270,9 +270,13 @@ class OpcodeEmulator:
                     res.events.append(OpcodeEvent(
                         name, pos, payload=bytes(arg),
                     ))
+                # P0-2.3: BINBYTES с pickle magic (0x80) -> UNKNOWN (не CLEAN):
+                # строка из кусков (BINBYTES 0x80 + BINUNICODE -> BINARY_ADD)
+                # должна нести taint до data_plane_exec.
+                t_push(Taint.UNKNOWN if bytes(arg).startswith(b"\x80") else Taint.CLEAN)
             else:
                 stack.append(_OBJ)
-            t_push(Taint.CLEAN)
+                t_push(Taint.CLEAN)
         elif name in _PUSH_UNKNOWN:
             # P0-16a: резолв отложен на целевой unpickler → taint неизвестен
             stack.append(_OBJ)
