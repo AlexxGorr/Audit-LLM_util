@@ -224,6 +224,41 @@ auditllm inspect model.gguf --show hash --no-progress       # без прогр�
 
 **GGUF metadata:** architecture, context_length, embedding_length, block_count, quantization, license, rope.freq_base, head_count_kv и др.
 
+
+### `load-check` — верификация невидимых мест (отдельный режим)
+
+```bash
+auditllm load-check model.pth            # subprocess + timeout 30s + strace
+auditllm load-check model.pth --json
+auditllm load-check model.pth --timeout 60
+```
+**Отдельный режим** (не `checks/`, свой контракт): проверяет **тело** `__setstate__`/`__init__`/`__reduce__` consumer-класса и **вложенную загрузку/eval в хосте после вердикта** — то, что статический анализ опкодов не видит. **Не заменяет** `audit`/`inspect`; порядок: `audit → load-check → report`.
+
+**`consumer`** — `pickle`/`torch`/`joblib`/`dill`; magic приоритетнее расширения (`0x80` → `pickle`; `PK` → `torch`); `torch` не установлен → `exception` → код 1. `--timeout N` — таймаут дочернего процесса (дефолт 30 с).
+
+**Три exit-кода:**
+- `0` — загрузилось, след в cwd/allowlist (без `execve`/сети); `reason: "clean"`;
+- `1` — не воспроизвелось (`exception`/`timeout`/`oom`/`strace_unavailable`);
+- `2` — вышло за cwd (`execve_outside_cwd`/`openat_outside_cwd`/`network_socket`).
+
+**`strace`-правила** (`strace -f -e trace=execve,openat,connect`):
+- `execve` **кроме первого** (запуск `python`) → выход (даже `/usr/bin/id` — не allowlist для `execve`);
+- `openat` вне cwd/allowlist/файла-аргумента → выход;
+- `connect` `AF_INET`/`AF_INET6` → выход; `AF_UNIX` — **нет** (системные сокеты NSS/systemd);
+- `strace`-escape (октальные `\320\227` → `З`) декодируется до сравнения.
+
+**Allowlist `openat`** (собран фактически на `legit_import.pkl`/`legit.dill`): `/usr/`, `/lib/`, `/lib64/`, `/etc/ld.so*`, `/proc/self/`, `/dev/null`, `/dev/urandom`, `/tmp/`, venv, cwd. **Оговорка:** `openat` в `/tmp/` не считается выходом (dill-temp); гаджет только с `open` в `/tmp/` без `execve`/сети не ловится — вне контракта.
+
+**`sys.modules` diff** — в дочернем `-c` (маркер `LC_SYS_MODULES_DIFF=` в stderr), диагностика.
+
+**`strace` fallback** — нет `strace`/`ptrace` → код 1 `strace_unavailable`.
+
+**shell:** `load-check <file>` распознан (`-` → `_`).
+
+**Приёмка:** `main_class_clean_state.pkl` → 2, `jsonpickle_chain.pkl` → 2, `legit.pth` → 0; `Wan2.1_VAE.pth` (torch не установлен) → 1 (`exception`).
+
+
+
 ### `promote` — из state в эталон (без сканирования)
 
 ```bash
@@ -286,7 +321,7 @@ auditllm trust meta-llama/Llama-2-7b --json
 auditllm shell
 ```
 
-Команды: `init`, `audit [<file>]`, `list`, `inbox`, `inspect`, `promote`, `etalon update`, `report`, `trust`, `reset`, `config`, `help`, `exit`.  
+Команды: `init`, `audit [<file>]`, `list`, `inbox`, `inspect`, `load-check <file>`, `promote`, `etalon update`, `report`, `trust`, `reset`, `config`, `help`, `exit`.  
 **Автодополнение** команд и путей, история (`~/.auditllm_history`), горячие клавиши: `Ctrl+C` (прервать), `Ctrl+D` (выход), `Ctrl+L` (очистить), `Ctrl+R` (поиск), `Tab` (дополнение).
 
 ## Проверки
@@ -436,7 +471,7 @@ auditllm inspect model.pth --json
 # → dangerous = [] (легитимная модель)
 ```
 
-`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **P1 (`load-check`)** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **вне** статического pickle-аудита. **P2** (many_globals, dispatch_table clean-state, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
+`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **`load-check`** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **не заменяет** `audit`/`inspect`; порядок `audit → load-check → report`. (many_globals, dispatch_table clean-state, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
 
 ## Коды возврата
 
@@ -446,6 +481,9 @@ auditllm inspect model.pth --json
 | `1` | Есть отличия (added/removed), `warn`, `skipped_too_small`, `verdict_not_valid` (`unpickler_override_present`), fail-closed major (V1a) |
 | `2` | Критично (modified, `critical`/`dangerous[]` непуст, подпись эталона) |
 | `130` | Отменено пользователем (Ctrl+C) |
+
+
+**`load-check`** — **свои** три кода (см. раздел `load-check`): `0` clean / `1` `exception`/`timeout`/`oom`/`strace_unavailable` / `2` `execve_outside_cwd`/`openat_outside_cwd`/`network_socket`. Не пересекаются с кодами `audit`.
 
 ## Архитектура
 
@@ -469,6 +507,7 @@ audit_llm/
     ├── core.py             # run_checks, cmd_*, print_report
     ├── state.py            # models_state.json
     ├── report.py           # read_last_audit (из лога)
+    ├── load_check.py       # load-check (subprocess + strace + allowlist + sys.modules diff)
     ├── logging_setup.py    # JSON-логи с ротацией
     ├── progress.py         # ProgressReporter (ETA, overall, per-check)
     ├── spinner.py          # Spinner для inspect/trust
@@ -500,6 +539,7 @@ audit_llm/
 pytest tests/ -v
 
 `test_pickle_taint_deep.py` — `reduce_build` (non-SAFE), `reconstructor_tainted`, `exfil_sink`, memo-taint.
+`test_load_check.py` / `test_load_check_acceptance.py` — P1 `load-check` (6+6 тестов; `skipif(not shutil.which("strace"))`).
 ````
 
 ## Как добавить новую проверку
