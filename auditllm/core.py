@@ -1002,6 +1002,17 @@ def cmd_load_check(
         print(f"load-check: {res['path']}")
         print(f"  consumer: {res['consumer']}")
         print(f"  exit_code: {res['exit_code']}  reason: {res['reason']}")
+        strace = res.get("strace") or {}
+        if strace.get("execve_outside_cwd"):
+            for p in strace["execve_outside_cwd"]:
+                print(f"  execve (outside cwd): {p}")
+        if strace.get("openat_outside_cwd"):
+            for p in strace["openat_outside_cwd"]:
+                print(f"  openat (outside cwd): {p}")
+        if strace.get("network_socket"):
+            print(f"  network socket: {strace['network_socket']}")
+        if res.get("sys_modules_diff"):
+            print(f"  sys.modules diff: {res['sys_modules_diff']}")
     return res["exit_code"]
 
 
