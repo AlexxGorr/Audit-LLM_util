@@ -890,6 +890,23 @@ def trust(
     raise typer.Exit(0)
 
 
+@app.command("load-check")
+def load_check(
+    path: Path = typer.Argument(..., help="Файл для проверки"),
+    timeout: int = typer.Option(30, "--timeout", help="Таймаут, сек"),
+    as_json: bool = typer.Option(False, "--json", help="JSON-вывод"),
+    config_path: Path | None = typer.Option(None, "--config"),
+    models_dir: Path | None = typer.Option(None, "--models-dir"),
+    data_dir: Path | None = typer.Option(None, "--data-dir"),
+    quarantine_dir: Path | None = typer.Option(None, "--quarantine-dir"),
+    verbose: bool = typer.Option(False, "-v", "--verbose"),
+):
+    """Верификация невидимых мест (subprocess + timeout)."""
+    config, logger, _ = _prepare(config_path, models_dir, data_dir, quarantine_dir, verbose)
+    from auditllm.core import cmd_load_check
+    raise typer.Exit(cmd_load_check(config, logger, path, as_json=as_json, timeout=timeout))
+
+
 def _print_trust_table(result):
     """Простой вывод trust-проверки."""
     print()
