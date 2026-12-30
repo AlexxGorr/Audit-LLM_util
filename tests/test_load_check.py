@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 
 from auditllm.load_check import detect_consumer, run_load_check
 
@@ -18,8 +19,23 @@ def test_run_load_check_clean_pkl(tmp_path):
     p = tmp_path / "clean.pkl"
     p.write_bytes(pickle.dumps({"a": 1}))
     res = run_load_check(p, timeout=30)
-    assert res["exit_code"] == 1  # strace нет -> «не проверено»
-    assert res["reason"] == "strace_not_implemented"
+    if shutil.which("strace") is None:
+        assert res["exit_code"] == 1
+        assert res["reason"] == "strace_unavailable"
+    else:
+        assert res["exit_code"] == 0
+        assert res["reason"] == "clean"
+
+
+def test_run_load_check_strace_unavailable(tmp_path, monkeypatch):
+    import pickle
+    import auditllm.load_check as lc
+    monkeypatch.setattr(lc.shutil, "which", lambda _: None)
+    p = tmp_path / "clean.pkl"
+    p.write_bytes(pickle.dumps({"a": 1}))
+    res = run_load_check(p, timeout=30)
+    assert res["exit_code"] == 1
+    assert res["reason"] == "strace_unavailable"
 
 
 def test_run_load_check_timeout(tmp_path, monkeypatch):
