@@ -44,6 +44,7 @@ HELP_TEXT = """\
                  Pipe (|) в shell НЕ поддерживается; используй --search PATTERN
   promote [<file>] [--force] [--dry-run]                             Добавить в эталон
   report [<file>] [--json]                                           Результат аудита
+  load-check <file> [--json] [--timeout N]                           Верификация невидимых мест (subprocess)
   trust <repo_id>                                                    Репутация на HF
   reset [--yes]                                                      Сбросить эталон
   config                                                             Текущие пути
@@ -499,6 +500,26 @@ class AuditShell:
         )
         if code != 0:
             print(f"⚠️  reset завершился с кодом {code}")
+
+
+    def _cmd_load_check(self, args: list[str]) -> None:
+        from auditllm.core import cmd_load_check
+        path = None
+        as_json = False
+        timeout = 30
+        for a in args:
+            if a == "--json":
+                as_json = True
+            elif a.startswith("--timeout="):
+                timeout = int(a.split("=", 1)[1])
+            elif not a.startswith("-"):
+                path = a
+        if not path:
+            print("Использование: load-check <file> [--json] [--timeout N]")
+            return
+        code = cmd_load_check(self.config, self.logger, Path(path),
+                              as_json=as_json, timeout=timeout)
+        print(f"exit_code: {code}")
 
 
 def run_shell(config: Config, logger: logging.Logger, key: bytes) -> int:

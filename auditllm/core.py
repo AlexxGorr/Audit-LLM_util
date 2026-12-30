@@ -985,6 +985,26 @@ def cmd_inbox(
     return 0
 
 
+def cmd_load_check(
+        config: Config,
+        logger: logging.Logger,
+        path: Path,
+        as_json: bool = False,
+        timeout: int = 30,
+) -> int:
+    """load-check — отдельный режим (не checks/). Возвращает 0/1/2."""
+    from auditllm.load_check import run_load_check
+    resolved = _resolve_path(path, config.models_dir) or path
+    res = run_load_check(resolved, timeout=timeout)
+    if as_json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(f"load-check: {res['path']}")
+        print(f"  consumer: {res['consumer']}")
+        print(f"  exit_code: {res['exit_code']}  reason: {res['reason']}")
+    return res["exit_code"]
+
+
 class _InspectReporter:
     """Адаптер над Spinner/ProgressReporter для cmd_inspect."""
 
