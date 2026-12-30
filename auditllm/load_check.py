@@ -99,23 +99,55 @@ def _build_consumer_code(consumer: str) -> str | None:
 
 
 def _in_allowlist(path_str: str, path: Path) -> bool:
-    """openat-путь: allowlist или cwd или файл-аргумент — не выход."""
+    """openat-путь: allowlist или cwd или файл-аргумент — не выход.
+
+    path_str может быть в strace-escape (\\320\\227 = 'З') — декодируем
+    до сравнения с UTF-8 путями (path.resolve(), cwd, allowlist).
+    """
+    decoded = _decode_strace_path(path_str)
     resolved_arg = str(path.resolve())
-    if path_str == resolved_arg:
+    if decoded == resolved_arg:
         return True
     try:
-        resolved = str(Path(path_str).resolve())
+        resolved = str(Path(decoded).resolve())
     except OSError:
-        resolved = path_str
+        resolved = decoded
     for cwd in (str(path.parent.resolve()), os.getcwd()):
         if resolved == cwd or resolved.startswith(cwd + os.sep):
             return True
     for pref in _ALLOW_PREFIXES:
-        if path_str.startswith(pref) or resolved.startswith(pref):
+        if decoded.startswith(pref) or resolved.startswith(pref):
             return True
-    if path_str.startswith(str(sys.prefix)):
+    if decoded.startswith(str(sys.prefix)):
         return True
     return False
+
+
+_OCTAL_ESCAPE_RE = re.compile(r'\\([0-7]{1,3})')
+
+
+def _decode_strace_path(s: str) -> str:
+    """strace экранирует не-ASCII в путях (\\320\\227 = 'З').
+    Декодируем октальные последовательности в байты -> UTF-8."""
+    if "\\" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\" and i + 1 < len(s) and s[i + 1] in "01234567":
+            j = i + 1
+            while j < len(s) and j < i + 4 and s[j] in "01234567":
+                j += 1
+            out.append(int(s[i + 1:j], 8))
+            i = j
+        else:
+            out.extend(ch.encode("utf-8"))
+            i += 1
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        return s
 
 
 _EXECVE_RE = re.compile(r'execve\("([^"]+)"')
@@ -139,11 +171,11 @@ def parse_strace(text: str, path: Path) -> dict:
         if m:
             execve_seen += 1
             if execve_seen > 1:
-                execve_outside.append(m.group(1))
+                execve_outside.append(_decode_strace_path(m.group(1)))
             continue
         m = _OPENAT_RE.search(line)
         if m:
-            p = m.group(1)
+            p = _decode_strace_path(m.group(1))
             if not _in_allowlist(p, path):
                 openat_outside.append(p)
             continue
