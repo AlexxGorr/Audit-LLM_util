@@ -28,6 +28,7 @@ HISTORY_PATH = Path.home() / ".auditllm_history"
 COMMANDS = [
     "audit", "init", "etalon", "list", "inbox", "inspect", "promote",
     "report", "trust", "reset", "config", "help", "exit", "quit",
+    "load-check",
 ]
 
 HELP_TEXT = """\
@@ -187,6 +188,7 @@ class AuditShell:
             return False
 
         cmd, args = parts[0].lower(), parts[1:]
+        cmd_key = cmd.replace("-", "_")
 
         if cmd in ("exit", "quit"):
             print("До свидания.")
@@ -198,7 +200,7 @@ class AuditShell:
             self._cmd_config()
             return False
 
-        handler = getattr(self, f"_cmd_{cmd}", None)
+        handler = getattr(self, f"_cmd_{cmd_key}", None)
         if handler is None:
             print(f"🚨 Неизвестная команда: {cmd!r}. Введи 'help'.")
             return False
