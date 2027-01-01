@@ -15,24 +15,26 @@ def _build(findings, parse_warnings=None):
 
 
 def test_truncated_stream_suggestion():
-    """truncated_stream → suggestion «увеличь pickle_max_stream_bytes»."""
+    """truncated_stream → suggestion с --max-stream-bytes (CLI-флаг)."""
     res = _build([
         Finding(severity="major", code="truncated_stream",
                 message="stream > N bytes, truncated",
                 pos=-1, module_attr=None),
     ])
     assert res.status == "fail"
-    assert "pickle_max_stream_bytes" in (res.suggestion or "")
+    assert "--max-stream-bytes" in (res.suggestion or "")
+    assert "auditllm inspect <file>" in (res.suggestion or "")
 
 
 def test_budget_exceeded_suggestion():
-    """budget_exceeded → suggestion «увеличь pickle_unpack_budget_mb»."""
+    """budget_exceeded → suggestion с --max-unpack-budget-mb (CLI-флаг)."""
     res = _build([
         Finding(severity="major", code="budget_exceeded",
                 message="budget exceeded",
                 pos=-1, module_attr=None),
     ])
-    assert "pickle_unpack_budget_mb" in (res.suggestion or "")
+    assert "--max-unpack-budget-mb" in (res.suggestion or "")
+    assert "auditllm inspect <file>" in (res.suggestion or "")
 
 
 def test_warnings_suggestion_present():
@@ -44,4 +46,5 @@ def test_warnings_suggestion_present():
     ])
     w = res.details["warnings"]
     tr = [x for x in w if x.get("type") == "truncated_stream"]
-    assert tr and "pickle_max_stream_bytes" in (tr[0].get("suggestion") or "")
+    assert tr and "--max-stream-bytes" in (tr[0].get("suggestion") or "")
+    assert "auditllm inspect <file>" in (tr[0].get("suggestion") or "")
