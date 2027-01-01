@@ -387,7 +387,7 @@ Finding формируется **не** по факту присутствия �
 - `unpickler_override_present` — соседний `.py` с `find_class`/`dispatch_table`/`Unpickler` → major (поток чист, но вердикт не валиден).
 - `report --json` — `summary` (`scanner_version`, `fail_mode` = `gadget_found`|`stream_not_exhausted`|`verdict_not_valid`, `unverified_reason`).
 
-**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`/`copyreg.dispatch_table`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; `major`, **не** fail-closed).
+**`SAFE_GLOBALS` — не allowlist целевого unpickler'а.** Это минимальный белый список легитимных глобалов **для эвристики** (`--pickle-strict-allowlist`), а не политика безопасности целевого загрузчика. `HARD_BLOCK` **приоритетнее** `SOFT_*` при чтении findings. **grep** (`--disasm | grep`) — **диагностика, не gate**: решение принимается по `dangerous[]`/`warnings[]` и политике, grep — вспомогательный. `SAFE_GLOBALS`-callable (`_rebuild_tensor_v2`/`OrderedDict`) не даёт `reduce_build` (иначе ложный шум на torch); `_RECONSTRUCTOR_GLOBALS` (`copyreg._reconstructor`/`__newobj__`) — отдельное `reconstructor_tainted` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; `major`, **не** fail-closed); `copyreg.dispatch_table` — отдельное `dispatch_table_override` (fail-closed V1a, по объекту, не по taint).
 
 **memo — на поток**, не глобально: `BINGET` видит только memo своего потока; межпоточный `memo` не моделируется (multi-stream — отдельные потоки, агрегация по файлу).
 
@@ -408,7 +408,8 @@ Finding формируется **не** по факту присутствия �
 - `many_reduces` — `>2 REDUCE` в потоке → `major`
 - `reduce_build` — `REDUCE → BUILD` (паттерн `__reduce__`-эксплойта) → `major`; по паре «объект — результат `REDUCE` (`_ReduceObj`) + `BUILD`», независимо от `POP`/`DUP`/`MEMOIZE` между ними; **только для не-`SAFE_GLOBALS` callable** (`_rebuild_tensor_v2`/`OrderedDict` — SAFE → не считается, иначе ложный шум на torch)
 - `main_class_sink` — `BUILD`/`OBJ` на `__main__`-класс → `major` **независимо от taint**; fail-closed (V1a) — `__setstate__`/`__init__` класса потребителя может вызвать `os.system` даже при clean state
-- `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__`/`copyreg.dispatch_table` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; **не** fail-closed)
+- `reconstructor_tainted` — `BUILD` на `copyreg._reconstructor`/`copyreg.__newobj__` с tainted state (`>= UNKNOWN`) → `major` (они в `SAFE_GLOBALS`, `build_unknown_state` не сработает; **не** fail-closed)
+- `dispatch_table_override` — `SETITEM`/`BUILD` на `copyreg.dispatch_table` → `major` fail-closed V1a (по объекту, не по taint; тот же класс, что `sys_modules_override`/`main_class_sink`)
 - `exfil_sink` — `OBJ`/`BUILD` на `smtplib`/`socket`/`signal`/`sqlite3` с tainted args (`>= UNKNOWN`) → `critical` (exfil/backdoor)
 - `dynamic_global` — `STACK_GLOBAL` с не-строками на стеке: `critical`, **если** за ним достигнут tainted-сток; иначе `minor` в `permissive`
 - `BINARY_ADD`/`SLICE`/`BUILD_STRING` — эмулируются; taint **join** (`max_taint` по операндам, как на `REDUCE`); `BINBYTES*` с pickle magic (`0x80`) → `UNKNOWN` (не `CLEAN`); memo-join (`PUT`/`BINGET`) — унаследует уровень
@@ -418,6 +419,7 @@ Finding формируется **не** по факту присутствия �
 - `container_path_traversal` — `../`/абсолютные пути/symlink-hardlink → `critical`; `container_duplicate_member` — дубликаты имён ZIP → `major` + fail-closed
 - `torch_weights_only_unsafe` — `.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0` → `critical` (CVE-2025-32434, RCE); `importlib.metadata.version("torch")` (без `import torch`); torch не установлен — skip; `>= 2.6.0` — pass
 - `sys_modules_override` — `SETITEM`/`BUILD` на `sys.modules` → `major` (fail-closed, V1a) — подмена резолвера
+- `dispatch_table_override` — `SETITEM`/`BUILD` на `copyreg.dispatch_table` → `major` (fail-closed, V1a) — подмена резолвера (по объекту, не по taint)
 - `unpickler_override_present` — соседний `.py` с `find_class`/`dispatch_table`/`Unpickler` → `major` (поток чист, но вердикт не валиден)
 
 **Резолв REDUCE-гаджетов** (обход блок-листа, CVE-2025-71325): OpcodeEmulator статически разрешает возвращаемое значение известных гаджетов (pkgutil.resolve_name, getattr) и эмитит REDUCE_RETURN. RuleEngine обрабатывает его как module_attr с префиксом:
@@ -439,13 +441,13 @@ Finding формируется **не** по факту присутствия �
 
 **CLI-флаг:** `auditllm inspect <file> --pickle-policy {strict,balanced,permissive}` — переключить политику при ручном разборе (только `inspect`, не `audit`). В shell: `inspect <file> --pickle-policy permissive`.
 
-**Исключение для fail-closed (V1a):** ... `main_class_sink` (major + fail-closed, V1a); `sys_modules_override` (major + fail-closed, V1a).
+**Исключение для fail-closed (V1a):** ... `main_class_sink` (major + fail-closed, V1a); `sys_modules_override` (major + fail-closed, V1a); `dispatch_table_override` (major + fail-closed, V1a).
 
 **Всегда `warn` или `fail`** — pickle принципиально небезопасен.
 
 **Как читать `details`:**
 - `dangerous[]` — `critical` findings: ... `exfil_sink` (OBJ/BUILD на smtplib/socket/signal/sqlite3 с tainted args); `torch_weights_only_unsafe` (`.pt`/`.pth`/`.bin`/`.ckpt` + `torch < 2.6.0`)
-- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` ... `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); sys_modules_override (major), unpickler_override_present (major), skipped_too_small — не Finding потока — audit-уровень (warnings[] audit — не PickleCheck). `warnings[]` сгруппированы по `(type, module)` — `{type, category, severity, module, count, positions[:5], message, inner_file}`; `parse_warnings`/`dangerous[]` — не группируются.
+- `warnings[]` — `major`/`minor` findings + ... `main_class_sink` ... `dispatch_table_override` ... `truncated_stream` / `budget_exceeded` — теперь **fail-closed** (V1a); sys_modules_override (major), dispatch_table_override (major), unpickler_override_present (major), skipped_too_small — не Finding потока — audit-уровень (warnings[] audit — не PickleCheck). `warnings[]` сгруппированы по `(type, module)` — `{type, category, severity, module, count, positions[:5], message, inner_file}`; `parse_warnings`/`dangerous[]` — не группируются.
 - **Смотри `dangerous[]`, а не `warnings[]`:** легитимные `.pth`/`.ckpt` дают 10+ `warn` (`torch.*`, `many_reduces`) — это **ожидаемо** для `balanced`; реальная опасность — в `dangerous[]`. `warnings[]` сгруппированы по `(type, module)` — `count` показывает повторы (`truncated_stream` ×4 → 1 запись; `soft_major` с разными `module` — не сжимаются).
 - `policy` — активная политика
 - `findings_count` — общее число findings
@@ -471,7 +473,7 @@ auditllm inspect model.pth --json
 # → dangerous = [] (легитимная модель)
 ```
 
-`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **`load-check`** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **не заменяет** `audit`/`inspect`; порядок `audit → load-check → report`. (many_globals, dispatch_table clean-state, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
+`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **`load-check`** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **не заменяет** `audit`/`inspect`; порядок `audit → load-check → report`. (many_globals, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
 
 ## Коды возврата
 
