@@ -149,6 +149,7 @@ class PickleCheck(Check):
                     "torch_weights_only_unsafe": torch_unsafe,
                     "ext_registry_unresolved": False,  # P0-F: EXT* не встречен (нет потоков)
                     "unpickler_override_present": unpickler_override,  # P0-4: соседний .py
+                    "file_size": file_path.stat().st_size if file_path.exists() else None,
                     # P0-2.1: unpickler override -> вердикт невалиден (не «чисто»)
                     "fail_mode": ("verdict_not_valid" if unpickler_override else None),
                     "unverified_reason": (
@@ -232,6 +233,7 @@ class PickleCheck(Check):
                 "torch_weights_only_unsafe": torch_unsafe,
                 "ext_registry_unresolved": ext_unresolved,  # P0-F: EXT* встречен
                 "unpickler_override_present": unpickler_override,  # P0-4: соседний .py
+                "file_size": file_path.stat().st_size if file_path.exists() else None,
                 # P0-2.1: unpickler override -> вердикт невалиден (не «чисто»)
                 "fail_mode": ("verdict_not_valid" if unpickler_override else None),
                 "unverified_reason": (
