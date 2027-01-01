@@ -159,6 +159,7 @@ class OpcodeEmulator:
     MAX_DISASSEMBLY = 1000
     TAINT_BUDGET_OPS = 50000  # default; override via __init__
     MAX_BINBYTES_PAYLOAD = 64 * 1024  # P0-16b-2: лимит payload для сканера констант
+    _PICKLE_PROTO_BYTES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05")
 
     def __init__(self, taint_budget_ops: int | None = None) -> None:
         if (
@@ -170,6 +171,13 @@ class OpcodeEmulator:
         else:
             self.taint_budget_ops = self.TAINT_BUDGET_OPS
 
+
+    # P1-fix: валидные начала потоков (PROTO 1..5 + protocol 0/1).
+    # Хвост после STOP (данные тензора) — не поток: не parse_error, не MULTI_STREAM.
+    _PICKLE_PROTO_BYTES = (b"\x80\x01", b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05")
+    _PICKLE_V0_STARTS = (b"(", b"c", b"I", b"F", b"L", b"S", b"V", b"d", b"l", b"p", b"g")
+    _PICKLE_V1_STARTS = (b"}", b"]", b")", b"K", b"G", b"J", b"T", b"U", b"X", b"q", b"h", b"B")
+
     def run(self, data: bytes, truncated: bool = False) -> EmulatorResult:
         res = EmulatorResult(truncated=truncated)
         offset = 0
@@ -178,14 +186,28 @@ class OpcodeEmulator:
             if res.stream_count >= self.MAX_STREAMS:
                 res.events.append(OpcodeEvent("MULTI_STREAM", offset, anomaly="too_many_streams"))
                 break
+            if not self._is_stream_start(data, offset):
+                break
             stop_pos = self._run_one(data, offset, res)
             if stop_pos is None:
                 break
             res.stream_count += 1
             offset = stop_pos + 1
-            if offset < n:
+            # MULTI_STREAM — только если следующий поток валиден;
+            # хвост (данные тензора) — не поток
+            if offset < n and self._is_stream_start(data, offset):
                 res.events.append(OpcodeEvent("MULTI_STREAM", offset, anomaly="multi_stream"))
         return res
+
+    def _is_stream_start(self, data: bytes, offset: int) -> bool:
+        """PROTO 1..5 (0x80 + версия) или protocol 0/1 (первый байт-опкод)."""
+        if data[offset:offset + 2] in self._PICKLE_PROTO_BYTES:
+            return True
+        if data[offset:offset + 1] in self._PICKLE_V0_STARTS:
+            return True
+        if data[offset:offset + 1] in self._PICKLE_V1_STARTS:
+            return True
+        return False
 
     # ── один поток ──────────────────────────────────────────────
     def _run_one(self, data: bytes, offset: int, res: EmulatorResult) -> int | None:
