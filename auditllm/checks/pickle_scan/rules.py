@@ -196,9 +196,8 @@ SAFE_GLOBALS: frozenset[str] = frozenset({
 _RECONSTRUCTOR_GLOBALS: frozenset[str] = frozenset({
     "copyreg._reconstructor",
     "copyreg.__newobj__",
-    # P1-19b (C): dispatch_table — таблица reduce-функций; BUILD с tainted
-    # state → reconstructor_tainted (major, не fail-closed).
-    "copyreg.dispatch_table",
+    # P1-fix: copyreg.dispatch_table — отдельное правило dispatch_table_override
+    # (fail-closed, по объекту, не по taint); здесь не нужен.
 })
 
 
@@ -442,6 +441,29 @@ class RuleEngine:
                         f"{ev.sink_kind} on sys.modules "
                         f"(taint={ev.taint.name}); подмена резолвера — "
                         f"«злая пара» двух чистых потоков"
+                    ),
+                    pos=ev.pos,
+                    module_attr=ev.module_attr,
+                    inner_file=ctx.inner_file,
+                ))
+                continue
+
+            # P1-fix: SETITEM/BUILD на copyreg.dispatch_table → major fail-closed
+            # (подмена резолвера — по объекту, не по taint; taint может быть CLEAN).
+            # Тот же класс, что sys_modules_override / main_class_sink.
+            if (
+                    ev.sink_kind in ("SETITEM", "BUILD")
+                    and ev.module_attr == "copyreg.dispatch_table"
+            ):
+                if (ev.pos, "dispatch_table_override") in covered:
+                    continue
+                out.append(Finding(
+                    severity="major",
+                    code="dispatch_table_override",
+                    message=(
+                        f"{ev.sink_kind} on copyreg.dispatch_table "
+                        f"(taint={ev.taint.name}); подмена резолвера — "
+                        f"по объекту, не по taint"
                     ),
                     pos=ev.pos,
                     module_attr=ev.module_attr,

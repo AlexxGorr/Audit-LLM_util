@@ -34,6 +34,8 @@ _FAIL_CLOSED_CODES: frozenset[str] = frozenset({
     "main_class_sink",
     # P0-3: SETITEM/BUILD на sys.modules — fail-closed (major + V1a)
     "sys_modules_override",
+    # P1-fix: SETITEM/BUILD на copyreg.dispatch_table — fail-closed (major + V1a)
+    "dispatch_table_override",
 })
 
 # P2-21 (G3): suggestion по типу warning (краткое действие)
@@ -62,6 +64,7 @@ _WARNING_SUGGESTIONS = {
     "exfil_sink": "OBJ/BUILD на сетевой/сигнальный модуль — auditllm inspect <file> --findings --pickle-policy permissive",
     "container_duplicate_member": "дубликат имени в ZIP — auditllm inspect <file> --container --findings",
     "main_class_sink": "BUILD/OBJ на __main__-класс — auditllm inspect <file> --disasm",
+    "dispatch_table_override": "подмена резолвера (dispatch_table) — проверь BUILD/SETITEM в disasm",
     "taint_budget_exhausted": "бюджет taint-анализа исчерпан — auditllm inspect <file> --max-stream-bytes <N> --findings",
     "unsupported_format": "dill — не pickle; не эмулируется как pickle-совместимый",
     "unknown_global_strict": "глобал не из SAFE_GLOBALS — проверь SAFE_GLOBALS / --pickle-strict-allowlist",
