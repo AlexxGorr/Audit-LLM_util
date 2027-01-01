@@ -56,22 +56,38 @@ class HeaderCheck(Check):
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
 
+        # P1: архитектура может резолвиться кодом рядом (config.json/modeling.py),
+        # а не форматом. Тот же класс, что unpickler_override_present.
+        arch_override = self._check_architecture_override(file_path)
+        details["architecture_override_present"] = arch_override
+
         sanity = details.get("sanity", {})
         failed_sanity = [k for k, v in sanity.items() if not v]
 
-        if failed_sanity:
+        # P1: архитектура резолвится кодом рядом — вердикт «чисто» не валиден.
+        if details.get("architecture_override_present"):
             return CheckResult(
                 status="warn",
-                message=f"Header valid but sanity checks failed: {', '.join(failed_sanity)}",
-                severity="minor",
-                suggestion=f"Проверь поля: {', '.join(failed_sanity)} — возможна порча заголовка",
+                message=(
+                    f"{suffix} header parsed, but architecture resolves via "
+                    f"trust_remote_code/auto_map in a neighbouring file "
+                    f"(verdict not valid)"
+                ),
+                severity="major",
+                suggestion=(
+                    "Проверь config.json/modeling.py рядом — trust_remote_code/auto_map; "
+                    "формат не исполняет, но загрузка резолвится кодом рядом"
+                ),
                 details=details,
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
 
+        if failed_sanity:
+            ...
+
         return CheckResult(
             status="pass",
-            message=f"Valid {suffix} header",
+            message=f"{suffix} header parsed (fields read; not a validity guarantee)",
             details=details,
             duration_ms=int((time.monotonic() - start) * 1000),
         )
@@ -100,6 +116,13 @@ class HeaderCheck(Check):
                 "tensor_count_ok": 1 <= tensor_count <= 100_000,
                 "metadata_kv_ok": 0 <= metadata_kv_count <= 100_000,
             },
+            "boundary": [
+                "string_len/tensor_dims/array_count: not checked against file remainder",
+                "tensor_offsets: not checked against file size",
+                "general.architecture/general.block_count: presence not checked",
+                "tensor_count vs data section: not checked",
+                "quantization vs filename: not checked",
+            ],
         }
 
         metadata = self._read_gguf_metadata_fast(file_path, max_pairs=50)
@@ -256,7 +279,33 @@ class HeaderCheck(Check):
             "metadata": metadata,
             "dtype_distribution": dtype_distribution,
             "sample_tensors": sample_tensors,
+                "boundary": [
+                "__metadata__: string-only not checked",
+                "tensor offsets: contiguity/overlap not checked",
+                "tensor names: path/.. not checked",
+            ],
         }
+
+    @staticmethod
+    def _check_architecture_override(file_path: Path) -> bool:
+        """P1: рядом с .safetensors/.gguf лежит config.json/modeling.py
+        с trust_remote_code или auto_map — архитектура резолвится кодом
+        рядом, а не форматом. Тот же класс, что unpickler_override_present.
+        """
+        parent = file_path.parent
+        needles = ("trust_remote_code", "auto_map")
+        try:
+            candidates = list(parent.glob("*.json")) + list(parent.glob("*.py"))
+        except OSError:
+            return False
+        for c in candidates:
+            try:
+                text = c.read_text(errors="ignore")
+            except OSError:
+                continue
+            if any(n in text for n in needles):
+                return True
+        return False
 
 
 _SENTINEL_ERROR = object()

@@ -343,6 +343,16 @@ safetensors не имеет фиксированной сигнатуры: пе�
 **GGUF:** magic `GGUF`, version, tensor_count, metadata_kv_count + метаданные (architecture, context_length, ...).  
 **safetensors:** JSON-заголовок, tensor_count, dtype_distribution, sample_tensors.
 
+**`header pass` — «поля прочитаны», не «валиден по спецификации».** `details["boundary"]` называет непроверенное:
+- **GGUF:** `string_len`/`tensor_dims`/`array_count` не сверяются с остатком файла; `tensor_offsets` — с размером; `general.architecture`/`general.block_count` — присутствие; `tensor_count` vs секция данных; квант vs маркировка. CVE-2026-65315 (Ollama GGUF metadata parser: attacker-controlled length/count → OOM/panic) — **поверхность рантайма**, не поток; `inspect --min-size 0` на crafted → `magic pass`, не «заголовок валиден»; `skipped_too_small` на sub-1KB → **код 1** (контракт 0).
+- **safetensors:** `__metadata__` — только строки не проверяется; offsets — сплошность/перекрытия; имена тензоров — путь/`..` (не `container_path_traversal` — тот ZIP/TAR).
+- `architecture_override_present` — рядом с `.safetensors`/`.gguf` лежит `config.json`/`modeling.py` с `trust_remote_code`/`auto_map` → `major` (`warn`): «поток чист, вердикт не валиден: архитектура резолвится кодом рядом, не форматом» (тот же класс, что `unpickler_override_present`).
+
+**`header pass` — «поля прочитаны», не «валиден по спецификации».** `details["boundary"]` называет непроверенное:
+- GGUF: `string_len`/`tensor_dims`/`array_count` не сверяются с остатком файла; `tensor_offsets` — с размером; `general.architecture`/`general.block_count` — присутствие; `tensor_count` vs секция данных; квант vs маркировка. CVE-2026-65315 (Ollama GGUF metadata parser: attacker-controlled length/count → OOM/panic) — **поверхность рантайма**, не поток; `inspect --min-size 0` на crafted → `magic pass`, не «заголовок валиден»; `skipped_too_small` на sub-1KB → **код 1** (контракт 0).
+- safetensors: `__metadata__` — только строки не проверяется; offsets — сплошность/перекрытия; имена тензоров — путь/`..` (не `container_path_traversal` — тот ZIP/TAR).
+- `architecture_override_present` — рядом с `.safetensors`/`.gguf` лежит `config.json`/`modeling.py` с `trust_remote_code`/`auto_map` → `major` (`warn`): «поток чист, вердикт не валиден: архитектура резолвится кодом рядом, не форматом» (тот же класс, что `unpickler_override_present`).
+
 ### `pickle` — безопасность pickle
 
 **Анализ достижимости по опкодам, не sandbox.** Статический анализ pickle-потоков **без выполнения**.
@@ -473,7 +483,7 @@ auditllm inspect model.pth --json
 # → dangerous = [] (легитимная модель)
 ```
 
-`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **`load-check`** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **не заменяет** `audit`/`inspect`; порядок `audit → load-check → report`. (many_globals, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма.
+`unpickler_override_present` → `verdict_not_valid` (код 1, не 0); `dill` → `unsupported_format` + `unknown_global_strict` (`dangerous[]` пуст); `BINBYTES` с `0x80` → `UNKNOWN`, taint-join на комбайнерах. **`load-check`** — отдельный режим (три exit-кода, `strace`, `sys.modules` diff), **не заменяет** `audit`/`inspect`; порядок `audit → load-check → report`. (many_globals, NPZ/7z traversal, EXT* V1a, cross-stream memo, эмулятор dill, base64/zlib) — **вне** объёма. **header pass** — «поля прочитаны», не «валиден по спецификации»; `architecture_override_present` — `major` (архитектура резолвится кодом рядом).
 
 ## Коды возврата
 
