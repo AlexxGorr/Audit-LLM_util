@@ -1983,12 +1983,31 @@ def _print_inspect_json(results: list):
 
 
 def _print_last_audit(audit: dict) -> None:
-    line = "=" * 60
-    print(line)
-    print("ПОСЛЕДНИЙ АУДИТ".center(60))
-    print(line)
-    print()
+    """Печатает последний аудит в рамке (Panel)."""
+    import io
+    from contextlib import redirect_stdout
+    from rich import box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
 
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        _print_last_audit_body(audit)
+
+    Console().print(Panel(
+        Text(buf.getvalue(), style="bright_white"),
+        title=Text("ПОСЛЕДНИЙ АУДИТ", style="bold white"),
+        title_align="left",
+        box=box.ROUNDED,
+        border_style="grey50",
+        padding=(0, 1),
+    ))
+
+
+def _print_last_audit_body(audit: dict) -> None:
+    """Тело вывода report (без рамки) — вызывается из _print_last_audit."""
+    print()
     print(f"  Начат:      {_format_last_audit(audit.get('started_at'))}")
     print(f"  Завершён:   {_format_last_audit(audit.get('finished_at'))}")
     print()
@@ -2004,28 +2023,28 @@ def _print_last_audit(audit: dict) -> None:
 
     modified = summary.get("modified", [])
     if modified:
-        print(f"⚠️  ИЗМЕНЁННЫЕ ({len(modified)}):")
+        print(f"ИЗМЕНЁННЫЕ ({len(modified)}):")
         for m in modified:
             print(f"    - {m['path']} | {m['reason']}")
         print()
 
     added = summary.get("added", [])
     if added:
-        print(f"➕ ДОБАВЛЕННЫЕ ({len(added)}):")
+        print(f"ДОБАВЛЕННЫЕ ({len(added)}):")
         for a in added:
             print(f"    - {a}")
         print()
 
     removed = summary.get("removed", [])
     if removed:
-        print(f"➖ УДАЛЁННЫЕ ({len(removed)}):")
+        print(f"УДАЛЁННЫЕ ({len(removed)}):")
         for r in removed:
             print(f"    - {r}")
         print()
 
     quarantined = summary.get("quarantined", [])
     if quarantined:
-        print(f"🚧 В КАРАНТИНЕ ({len(quarantined)}):")
+        print(f"В КАРАНТИНЕ ({len(quarantined)}):")
         for q in quarantined:
             print(f"    - {q}")
         print()
@@ -2034,7 +2053,6 @@ def _print_last_audit(audit: dict) -> None:
         print("  Замечаний нет.")
         print()
 
-    print(line)
 
 
 def compute_checks_status(state_entry: dict | None, file_size: int) -> dict:
