@@ -74,18 +74,37 @@ def compare_states(old: dict, new: dict) -> dict:
 
 # ─── Отчёт ──────────────────────────────────────────────
 def print_report(diff: dict, results: dict) -> None:
-    """Печатает отчёт: целостность + проверки безопасности."""
-    line = "=" * 60
-    print(line)
-    print("ОТЧЁТ АУДИТА".center(60))
-    print(line)
+    """Печатает отчёт в рамке (Panel)."""
+    import io
+    from contextlib import redirect_stdout
+    from rich import box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
 
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        _print_report_body(diff, results)
+
+    Console().print(Panel(
+        Text(buf.getvalue(), style="bright_white"),
+        title=Text("ОТЧЁТ АУДИТА", style="bold white"),
+        title_align="left",
+        box=box.ROUNDED,
+        border_style="grey50",
+        padding=(0, 1),
+    ))
+
+
+def _print_report_body(diff: dict, results: dict) -> None:
+    """Тело отчёта (без рамки) — вызывается из print_report."""
     unchanged = len(diff["unchanged"])
     modified = len(diff["modified"])
     added = len(diff["added"])
     removed = len(diff["removed"])
     total = unchanged + modified + added + removed
 
+    print()
     print("📊 ЦЕЛОСТНОСТЬ:")
     print(f"  Проверено файлов: {total}")
     print(f"    Не изменены: {unchanged}")
@@ -144,27 +163,27 @@ def print_report(diff: dict, results: dict) -> None:
             for issue in sorted(critical_failures[check_name], key=lambda x: x["path"]):
                 print(f"    - {issue['path']} — {issue['message']}")
                 if issue.get("suggestion"):
-                    print(f"      💡 {issue['suggestion']}")
+                    print(f"      💡 {issue['suggestion'].lstrip('⚠️ ').strip()}")
         print()
 
     if major_failures:
-        print("⚠️  ЗАМЕЧАНИЯ:")
+        print("ЗАМЕЧАНИЯ:")
         for check_name in sorted(major_failures):
             print(f"  {check_name}:")
             for issue in sorted(major_failures[check_name], key=lambda x: x["path"]):
                 print(f"    - {issue['path']} — {issue['message']}")
                 if issue.get("suggestion"):
-                    print(f"      💡 {issue['suggestion']}")
+                    print(f"      💡 {issue['suggestion'].lstrip('⚠️ ').strip()}")
         print()
 
     if warnings:
-        print("⚠️  ПРЕДУПРЕЖДЕНИЯ:")
+        print("ПРЕДУПРЕЖДЕНИЯ:")
         for check_name in sorted(warnings):
             print(f"  {check_name}:")
             for issue in sorted(warnings[check_name], key=lambda x: x["path"]):
                 print(f"    - {issue['path']} — {issue['message']}")
                 if issue.get("suggestion"):
-                    print(f"      💡 {issue['suggestion']}")
+                    print(f"      💡 {issue['suggestion'].lstrip('⚠️ ').strip()}")
         print()
 
     critical_count = sum(len(v) for v in critical_failures.values())
@@ -180,7 +199,7 @@ def print_report(diff: dict, results: dict) -> None:
             details.append(f"{critical_count} провалов")
         print(f"ВЕРДИКТ: {verdict} ({', '.join(details)})")
     elif major_count:
-        print(f"ВЕРДИКТ: ⚠️  Есть замечания ({major_count} замечаний)")
+        print(f"ВЕРДИКТ: Есть замечания ({major_count} замечаний)")
     elif added or removed or warn_count:
         details = []
         if added:
@@ -189,11 +208,10 @@ def print_report(diff: dict, results: dict) -> None:
             details.append(f"{removed} удалённых")
         if warn_count:
             details.append(f"{warn_count} предупреждений")
-        print(f"ВЕРДИКТ: ⚠️  Есть замечания ({', '.join(details)})")
+        print(f"ВЕРДИКТ: Есть замечания ({', '.join(details)})")
     else:
         print("ВЕРДИКТ: ✅ Все файлы соответствуют эталону")
 
-    print(line)
 
 
 # ─── Команда: init ──────────────────────────────────────
@@ -417,9 +435,10 @@ def cmd_audit(
             verdict_not_valid.append(str(path))
         for check_name, check_res in checks_res.items():
             if check_res.status == "fail":
-                # P0-hotfix-label: fail_closed (major) — warning, critical — error
+                # P0-hotfix-label: fail_closed (major) — debug (в файл, не в консоль);
+                # critical — error (в консоль — важно)
                 log_fn = (logger.error if check_res.severity == "critical"
-                          else logger.warning)
+                          else logger.debug)
                 log_fn("check_failed", extra={"extra_data": {
                     "path": path,
                     "check": check_name,
@@ -2173,10 +2192,19 @@ def _print_list_json(models_dir, models, summary):
 def _print_tips(tips: list[str]) -> None:
     if not tips:
         return
-    print()
-    print("💡 Подсказки:")
-    for tip in tips:
-        print(f"   • {tip}")
+    from rich import box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
+    text = "\n".join(f"• {tip}" for tip in tips)
+    Console().print(Panel(
+        Text(text, style="bright_white"),
+        title="💡",
+        title_align="left",
+        box=box.ROUNDED,
+        border_style="grey50",
+        padding=(0, 1),
+    ))
 
 
 def _print_inbox_table(models_dir, models, summary):
